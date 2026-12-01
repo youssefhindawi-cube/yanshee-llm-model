@@ -93,6 +93,24 @@ Casting uses the method proven in `yanshee_sim/tv_cast`: this machine serves the
 the TV's renderer to play that URL (UPnP `SetAVTransportURI` + `Play`). Asking for the same file again within 20 s
 does not restart it.
 
+### Waking the TV
+
+A Samsung TV in network standby keeps its remote-control API up (ports 8001/8002) while its video player (port 9197)
+is down, so a scan sees nothing to cast to. Q therefore wakes the TV it used last time (or the `--tv IP`) before
+giving up: the POWER key over that API, the way the robot's own caster does it (`yanshee_sim/tv_cast`, proven on the
+office set, where Wake-on-LAN is ignored), plus a Wake-on-LAN packet to the TV's MAC as a fallback. The power key
+needs one pairing per machine, approved on the TV's screen:
+
+```bash
+python3 q_tv.py --pair                 # the TV on and found before (or --tv 192.168.89.9); approve "YansheeQ" on the screen
+python3 q_tv.py --wake                 # try it: wakes the last TV used and reports
+```
+
+The token is kept in `~/.cache/q_tv/<ip>.token` (the robot's `~/.tv-token` is read too). At start and whenever a
+reply needs the TV, Q wakes it and casts as soon as the player answers, about 15-25 s on the office set. `--tv-wake
+off` (both `q_yanshee.py` and `live_arabic_web.py`) or `q_tv.py --no-wake` turns this off. A TV switched off at the
+wall cannot be woken by anything.
+
 ### Adding a TV action to an answer
 
 The quick-answer table in `Q_Brain_Brief_Yanshee_ar.md` has a fourth column, **التلفزيون (TV)**. Put one of these in a row:
@@ -142,6 +160,7 @@ action; a wake word that is a greeting ("هاي كيو", "hello Q") counts as th
 | `--tv-media DIR` | folder with the TV files (default `tv_media/` next to the brain file) |
 | `--tv-port 8809` | port this machine serves the files on |
 | `--tv-rescan 30` | seconds between searches while no TV is found |
+| `--tv-wake on` | default: wake the last TV used from standby before giving up (power key after `q_tv.py --pair`, Wake-on-LAN fallback); `off` never tries |
 
 ### On its own
 

@@ -517,6 +517,8 @@ def main():
     ap.add_argument("--tv-rescan", type=float, default=30, help="seconds between TV searches while none is found (default 30)")
     ap.add_argument("--tv-media", default=None, help="folder with the TV files (default: tv_media/ next to the --brain file)")
     ap.add_argument("--tv-port", type=int, default=8809, help="port this PC serves the TV files on (default 8809)")
+    ap.add_argument("--tv-wake", default="on", choices=["on", "off"], help="wake the last TV used from standby (Samsung power key after "
+                    "`python3 q_tv.py --pair`, Wake-on-LAN fallback); default on")
     ap.add_argument("--gesture", default="auto", help="with --brain: the robot moves while Q speaks (wave at a greeting, bow at a goodbye, head turns and hands otherwise; a row's 5th column picks another). auto (default): the --robot IP, else off; off; or an IP[:PORT] with the robot's REST API (e.g. a fake robot for tests)")
     ap.add_argument("--no-adapter", action="store_true", help="plain whisper-large-v3 without the Egyptian adapter")
     ap.add_argument("--language", default="ar", help="ar (default), en, ... or auto")
@@ -552,7 +554,7 @@ def main():
             hub.publish(dict(type="tvstate", **hub.tv_state))
         try:
             hub.tv = TvCaster(a.tv, a.tv_media or os.path.join(os.path.dirname(os.path.abspath(a.brain)), "tv_media"), port=a.tv_port,
-                              rescan=a.tv_rescan, log=lambda m: print(m, flush=True), on_state=tv_state).start()
+                              rescan=a.tv_rescan, log=lambda m: print(m, flush=True), on_state=tv_state, wake=a.tv_wake == "on").start()
             hub.tv_state = {"connected": False, "text": "searching for a TV..."}
             print("TV layer: looking for %s on the network while the models load" % ("a TV" if a.tv == "auto" else a.tv), flush=True)
         except OSError as e:
