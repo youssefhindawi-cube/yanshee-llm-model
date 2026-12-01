@@ -95,11 +95,12 @@ def load_brain(md_path, internal=False):
                 continue
             keys, title, answer = cells[0], cells[1], cells[2]
             tv = cells[3] if len(cells) > 3 else ""          # optional TV column: a file in tv_media/ to show, or "stop"
+            gesture = cells[4] if len(cells) > 4 else ""     # optional gesture column: wave, bow, none, ... (q_gestures.py)
             if keys.startswith("(anything else)"):
                 fallback = answer
                 continue
             kws = [norm(k) for k in keys.split(",") if k.strip()]
-            rules.append({"title": title, "kws": kws, "answer": answer, "tv": tv,
+            rules.append({"title": title, "kws": kws, "answer": answer, "tv": tv, "gesture": gesture,
                           "guard": title.startswith("Projects") or "المشاريع" in title})
 
     if internal:
@@ -127,6 +128,14 @@ def tv_cell(title, rules):
     for r in rules:
         if r["title"] == title:
             return r.get("tv", "")
+    return ""
+
+
+def gesture_cell(title, rules):
+    """The gesture column of the row best_answer() picked ("" when the row has none, or for the fallback)."""
+    for r in rules:
+        if r["title"] == title:
+            return r.get("gesture", "")
     return ""
 
 

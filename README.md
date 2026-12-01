@@ -30,6 +30,8 @@ built around it. Private: `Q_Brain_Brief_Yanshee.md` / `.pdf` contain an interna
 | `asr/compare_sets.py` | Prints every system on both 30-clip sets side by side. |
 | `q_tv.py` | The TV layer: finds a TV on the network by itself at start and casts a reply row's video or image to it over DLNA while Q speaks. Standard library only, Python 3.5+. Used by `q_yanshee.py` and `live_arabic_web.py`; on its own: `python3 q_tv.py --scan`. See [TV layer](#tv-layer). |
 | `tv_media/` | The files the TV column of the brain can show (`welcome.mp4` is the greeting's welcome animation, `welcome.png` its still). |
+| `q_gestures.py` | The gesture layer: the robot waves, bows, turns its head and lifts its hands while Q speaks, through its REST API (upper body only, never the legs). Standard library only, Python 3.5+. Used by `live_arabic_web.py --robot`; on its own against a fake robot: `python3 q_gestures.py --robot 127.0.0.1:9191 wave`. See [Gestures](#gestures). |
+| `tests/test_gestures.py` | pytest for the gesture layer against `yanshee_sim/tests/fake_robot.py` (started on a free port; no robot). |
 | `scripts/build_tv_media.py` | Turns an image (AVIF, PNG, JPG, ...) into a TV-ready 1920x1080 H.264 video with a fade in, slow zoom and fade out. |
 | `scripts/download_models.sh` | Fetches the Piper voices and Vosk models that are not in git. |
 
@@ -59,7 +61,8 @@ python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.m
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak munsit:Fares    # ... cloud voice (Fusha; needs MUNSIT_API_KEY)
 python3 q_yanshee.py --md Q_Brain_Brief_Yanshee_ar.md --text --voice voicetut:Hassan   # keyboard in, Egyptian voice out through the speakers
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan --robot 192.168.89.99   # the robot's own mic and speakers (volume slider on the page); this PC runs the models
-#   ^ the show configuration. With --brain the TV layer is on by default: a TV on the network is found at start and the greeting plays the welcome video on it
+#   ^ the show configuration. With --brain the TV layer is on by default: a TV on the network is found at start and the greeting plays the welcome video on it;
+#     with --robot the gesture layer is on too: the robot waves at a greeting, bows at a goodbye, turns its head and lifts its hands while it talks (--gesture off)
 python3 asr/live_arabic.py --wav clip.m4a   # transcribe a recording through the live pipeline
 python3 asr/test_arabic_whisper.py asr/clips cuda
 ```
@@ -157,6 +160,127 @@ python3 q_tv.py --tv 192.168.1.6 stop           # stop playback on that TV
   port from the local network (`--tv-port` to use another one).
 * **Stuck photo viewer**: change the TV's source or press Home, then greet Q again. Prefer video files.
 * Miracast / screen mirroring and the TV's built-in browser do not work for this; see `yanshee_sim/tv_cast/README.md`.
+
+## Gestures
+
+The robot moves while Q speaks, the way the TV shows a video while Q speaks: `q_gestures.py`, built like `q_tv.py`
+(a class started once from `live_arabic_web.py`, one `act()` per reply, `stop()` when the voice ends; standard
+library only, Python 3.5+). It is on by default whenever `--robot IP` is given with a brain: the robot's REST API
+(YanAPI, port 9090, the same IP) plays its built-in motions and moves its head and arm servos.
+
+### What happens
+
+| The reply | What the robot does |
+|---|---|
+| a greeting row (`Greeting · تحية`) | its own **wave** built-in, both hands |
+| a thanks / goodbye row (`Closing · ختام`) | its own **bow** built-in |
+| the wake reply ("يا كيو" alone) | a short look toward the listener: one small head turn and back |
+| every other row, and the fallback | small **head turns** as if scanning the audience, plus a subtle lift of both forearms; paced to the reply (0.45 s per word, 2.5-20 s); head back to centre (NeckLR 90) and arms back where they were when the voice ends |
+
+* The gesture starts with the reply (before the voice is synthesised) and ends when the audio has finished sounding
+  on the robot: the speaker thread knows when the last chunk ends and schedules the stop for that moment. STOP on the
+  page stops it too.
+* A built-in that has started plays to its end (a few seconds; the robot's own motions end standing in the reset pose,
+  stopping a bow half-way would leave it leaning). Only `stop(hard=True)` freezes a motion where it is.
+* A new reply replaces the gesture (head back to centre first), one gesture at a time.
+* The page shows a short `🤖 gesture: wave both (greeting)` note; the terminal prints the same line.
+* Nothing blocks the pipeline: `act()` returns at once and the REST calls run in a background thread with a 2 s
+  timeout. An unreachable robot is logged once (`gestures: no answer from the robot ...`) and Q keeps talking.
+
+### The safety rule
+
+Only the upper body, never the legs: whatever the table says, the layer sends
+* built-in motions from an allow-list: the parametric `wave`, `raise`, `stretch`, `come on`, `head`, `bow`, `reset`
+  and, from this robot's own motion list, `RaiseRightHand`, `Hug`, `Victory`, `Reset`, `reset_without_head` and the
+  v2 layered hand/head motions (`H_Wave_R`, `H_Rise_B`, `H_Bec_L`, `Hd_Wacth_F`, `Hd_SwivelH`, ...). All of them keep
+  the feet planted; `bow` is the one that bends at the hips (and comes back up).
+* servo moves of `NeckLR` (clamped 45-135, 90 = centre) and the six arm servos only; a leg servo in a command is
+  dropped before it is sent.
+* nothing at all while the robot is already playing a motion (`GET /v1/motions` says `run`: the app, a dance, the
+  previous gesture): the gesture is skipped with a log line, never stacked.
+
+Walking, turning, stepping, crouch, bend, football, fight, get-up, push-up, dances and system motions (`Shutdown`,
+`calibration`, ...) are refused: `gesture: wave both (greeting) ('TurnLeft' refused: not an upper-body motion; default used)`.
+
+### Choosing a gesture per answer: the fifth column
+
+The quick-answer table may have a fifth column, **الحركة (Gesture)**, after the TV column. Rows without it (or with
+an empty cell / `-`) get the default above.
+
+| Cell | Gesture |
+|---|---|
+| `wave`, `wave right`, `wave left` | the wave built-in (`both` when no side is given) |
+| `bow` | the bow |
+| `raise`, `stretch`, `beckon` (= `come on`), `hug`, `victory` | those built-ins (`both` hands by default) |
+| `head left` / `head right` / `head forward` | the robot's own head built-in |
+| `RaiseRightHand`, `H_Wave_R`, `Hd_SwivelH`, ... | any allowed name from the robot's motion list, as spelt there |
+| `... x2` | repeat count (1-5), e.g. `wave right x2` |
+| `talk` | the default head turns + hands, whatever the row kind |
+| `look` | one short head turn and back |
+| `none` (or `لا`) | no gesture for this row |
+
+```markdown
+| الكلمات المفتاحية | السؤال | الرد (يُقال كما هو) | التلفزيون (TV) | الحركة (Gesture) |
+|---|---|---|---|---|
+| اهلا, ازيك, ..., hi, hello | Greeting · تحية | أهلاً وسهلاً! أنا كيو ... | welcome.mp4 | wave |
+| كيوب ايه, ايه هي كيوب, ... | What is Cube? · ما هي كيوب | كيوب للاستشارات شركة ... | cube_intro.mp4 | talk |
+| شكرا, مع السلامه, باي, ... | Closing · ختام | العفو! ... | stop | bow |
+```
+
+`q_yanshee.py` reads the column (`gesture_cell(title, rules)`, like `tv_cell`); four-column tables keep working.
+
+### Options (`live_arabic_web.py`)
+
+| Option | Meaning |
+|---|---|
+| `--gesture auto` | default: the `--robot` IP; no `--robot`, no gestures |
+| `--gesture off` | no gesture layer |
+| `--gesture 127.0.0.1:9191` | another REST address, e.g. the fake robot, to watch the layer without the robot |
+
+The show command is unchanged; the robot moves because `--robot` is there:
+
+```bash
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan --robot 192.168.89.99
+python3 asr/live_arabic_web.py ... --robot 192.168.89.99 --gesture off      # voice through the robot, no movement
+```
+
+### Testing with the fake robot (no hardware)
+
+`yanshee_sim/tests/fake_robot.py` is a stdlib Yanshee REST server that accepts motions (3 s each) and servo
+commands and reports their state. The pytest starts it by itself on a free port (looked for in `../yanshee_sim`
+next to this repo, or `FAKE_ROBOT=/path/to/fake_robot.py`):
+
+```bash
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests/test_gestures.py -v
+```
+
+It covers: a greeting plays `wave`; a default reply turns the head and comes back to 90 with no leg servo touched and
+no motion played; nothing is sent while a motion is playing; `stop()` ends the head turns promptly and
+`stop(hard=True)` stops a running motion; a new reply replaces the gesture; a dead robot never raises and is logged
+once; every leg motion of the real motion list is refused. By hand:
+
+```bash
+cd ../yanshee_sim && python3 tests/fake_robot.py --port 9191        # terminal 1
+python3 q_gestures.py --robot 127.0.0.1:9191 --title "Greeting · تحية"             # terminal 2: wave
+python3 q_gestures.py --robot 127.0.0.1:9191 --text "a reply of about ten words to talk through"
+python3 q_gestures.py --robot 127.0.0.1:9191 TurnLeft                               # refused, default used
+curl -s http://127.0.0.1:9191/v1/motions                                            # what the fake robot is playing
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --gesture 127.0.0.1:9191   # the whole pipeline, browser mic, fake robot
+```
+
+### With the real robot: what to watch
+
+* The robot must stand on its feet with room for both arms (the wave and the bow move the arms out and up); do not
+  run it hanging from its stand with the arms blocked.
+* First time: watch one greeting and one goodbye. If the reset pose of this robot's arms differs from the one in
+  `yanshee_sim` the `talk` gesture still returns the arms to where it found them (it reads the angles first), but the
+  size of the forearm lift (22-30 degrees) is worth a look.
+* `bow` is the only built-in that bends at the hips; replace it with `wave` or `none` in the Closing row's fifth column
+  if the exhibition floor is uneven.
+* The robot refuses motions below 30 % battery (code 6): the terminal then shows `gestures: the robot refused ...`
+  once, and the voice goes on without movement.
+* The layered `H_*`/`Hd_*` names are sent with `"version": "v2"`; only `wave` (both) has been played on this robot
+  through the REST API so far (recorded in `yanshee_sim`). The first use of another name is a test.
 
 ## Egyptian-dialect benchmark (Casablanca / Egypt / test, 846 clips, 1.02 h)
 
