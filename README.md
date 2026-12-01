@@ -99,11 +99,11 @@ office set, where Wake-on-LAN is ignored), plus a Wake-on-LAN packet to the TV's
 needs one pairing per machine, approved on the TV's screen:
 
 ```bash
-python3 q_tv.py --pair                 # only if not paired yet: the TV on, approve "ClaudeRemote" on the screen (this laptop already is, via tv-open)
+python3 q_tv.py --pair                 # only if not paired yet: the TV on, approve "YansheeQ" on the screen (not needed here: this laptop is paired as "ClaudeRemote" via tv-open, the robot as "YansheeRobot" via its caster; both tokens are used with their own names)
 python3 q_tv.py --wake                 # try it: wakes the last TV used and reports
 ```
 
-The token is read from `~/.cache/q_tv/<ip>.token`, `~/.config/tv-open/<ip>.token` (the laptop's existing pairing) or the robot's `~/.tv-token`. At start and whenever a
+The token is read from `~/.cache/q_tv/<ip>.token`, `~/.config/tv-open/<ip>.token` (the laptop's existing pairing) or the robot's `~/.tv-token`; a TV whose DHCP address changed keeps its pairing, so tokens filed under other addresses are tried too and refiled under the new one. A standby TV does not answer the renderer scan at all, so when nothing is found Q also sweeps the LAN for Samsung's remote-control port (8001) and wakes what it finds. Verified on the office set on 1 Dec 2026: in standby at a new address, on within 20 s. At start and whenever a
 reply needs the TV, Q wakes it and casts as soon as the player answers, about 15-25 s on the office set. `--tv-wake
 off` (both `q_yanshee.py` and `live_arabic_web.py`) or `q_tv.py --no-wake` turns this off. A TV switched off at the
 wall cannot be woken by anything.
