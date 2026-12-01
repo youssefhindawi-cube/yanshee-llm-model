@@ -9,7 +9,7 @@ built around it. Private: `Q_Brain_Brief_Yanshee.md` / `.pdf` contain an interna
 |---|---|
 | `q_yanshee.py` | The Q "brain": keyword matching over the speech-ready table in `Q_Brain_Brief_Yanshee.md`. No LLM, no network. Runs on the robot (robot TTS/ASR via YanAPI) or on a laptop (`--text`, `--mic`, Piper voice). |
 | `Q_Brain_Brief_Yanshee.md` | The knowledge file Q answers from (public Part 1, internal Part 2 behind `--internal`). |
-| `Q_Brain_Brief_Yanshee_ar.md` | The same brain in Arabic: Egyptian keywords and spoken Egyptian answers; `q_yanshee.py --md Q_Brain_Brief_Yanshee_ar.md` (Arabic matching: hamza/ة/ى/diacritics/digits/ال-و prefixes normalised). |
+| `Q_Brain_Brief_Yanshee_ar.md` | The same brain in Arabic: Egyptian keywords and spoken Egyptian answers; `q_yanshee.py --md Q_Brain_Brief_Yanshee_ar.md` (Arabic matching by word stems, one-letter slips allowed, see [How the brain matches](#how-the-brain-matches-a-question)). |
 | `asr/live_arabic_web.py` | Live Egyptian-Arabic speech-to-text in the browser. `--model whisper|cohere|munsit` picks the recogniser; `--brain Q_Brain_Brief_Yanshee_ar.md` turns it into Q: a question addressed with the wake word "يا كيو" (or a follow-up within 15 s) is answered in Egyptian Arabic as text, the rest is shown as "not for Q" (`--no-wake` answers everything, `--wake-window` changes the 15 s); `--speak voicetut:Hassan` (local) or `--speak munsit:Fares` (cloud) also speaks the answer in the browser, muting the microphone while Q talks. |
 | `asr/backends.py` | The three recognisers behind one interface (Whisper + adapter, Cohere + Sygma in bfloat16, Munsit cloud). |
 | `asr/tts_backends.py` | The voices behind one interface: `voicetut[:Speaker]` (VoiceTut-TTS, local Egyptian, 19 speakers: 12 male, 7 female), `munsit[:Voice]` (Munsit Faseeh cloud TTS, Fusha/Gulf voices only), `piper[:voice]` (offline baseline). `python3 asr/tts_backends.py voicetut:Hassan "النص" out.wav` makes a file. |
@@ -57,6 +57,8 @@ python3 q_yanshee.py --ip 192.168.x.x       # drive a Yanshee over the network (
 
 python3 asr/live_arabic_web.py              # then open http://127.0.0.1:8765 and press Start
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md   # say "يا كيو ..." in Egyptian, Q replies in Arabic text (--no-wake: answer everything)
+#   a sentence that matches one of the brain's rows (e.g. "مين مؤسس الشركة؟") is answered without the wake word too; only sentences
+#   the brain has no row for need "يا كيو" or the 15 s follow-up window (--strict-wake: the plain wake-word rule, as before 1 Dec 2026)
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan   # ... and in an Egyptian voice (local)
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak munsit:Fares    # ... cloud voice (Fusha; needs MUNSIT_API_KEY)
 python3 q_yanshee.py --md Q_Brain_Brief_Yanshee_ar.md --text --voice voicetut:Hassan   # keyboard in, Egyptian voice out through the speakers
@@ -311,3 +313,41 @@ python3 asr/eval_casablanca_egypt.py --systems cloud:elevenlabs --limit 3   # cl
 * Robot side, still open: `q_yanshee.py` calls the Yanshee's `sync_do_voice_asr` (a chatbot endpoint) and should
   use the dictation functions (`sync_do_voice_iat` / `get_voice_iat`); on the robot the SDK import is
   `from YansheeRobot import YanAPI`. Both Yanshee speech services are Chinese cloud services.
+
+## The voice and punctuation
+
+Every reply is cleaned before a voice says it (`q_yanshee.for_speech`, applied by `make_tts` and by the robot-side
+`speak()`): question and exclamation marks, Latin and Arabic (`? ! ؟`), become full stops, markdown and bracket
+characters are dropped, repeated punctuation collapses. VoiceTut, Munsit and the robot's own TTS turned `!` and `?`
+into odd noises (1 Dec 2026). The written reply on the page and in the logs keeps its punctuation, so the brain file
+can stay as written.
+
+## How the brain matches a question
+
+`q_yanshee.best_answer` (used by `--text`, `--mic`, the robot loop and `live_arabic_web.py --brain`) no longer needs a
+keyword to appear literally. Since 1 Dec 2026:
+
+* **Stems.** Every word of the question and of the keyword cells is normalised (hamza, ة, ى, diacritics, digits) and
+  stemmed: one prefix (و ف ب ل ك ال, وال بال لل) and up to two suffixes (كوا ها هم كم نا ني ين ون ات ي ه ت ك) go, never
+  below 3 letters. So `مكتبكم`, `المكتب`, `مكاتبكم` all reach the keyword `مكتب`; `رسالتكم` and `الرساله` meet at `رسال`.
+  (`الفين` is kept whole: it is 2000 in speech, not ال + فين.)
+* **One-letter slips.** A question word may differ from a keyword stem by one letter when both have 4+ letters:
+  any one change for 5+ letters (`استديو`, `السعوديا`), only an inserted or dropped letter for 4-letter words (`مكتب` ~
+  `مكاتب`, but `تراث` is not `تراب`), never in numbers (`2030` is not `2050`). Such a hit counts 0.8 of an exact one;
+  a question word that merely begins with a 4+ letter keyword stem counts 0.9.
+* **Phrases and the score.** A keyword cell is a comma-separated list of phrases; inside a phrase `أ/ب/ج` lists
+  alternatives for one word (`مين اسس/عمل/بدا كيوب/الشركه`). Each phrase is scored by the share of it that the question
+  covers: a content word weighs 1 (0.7 when two rows use it, 0.5 when more, so `كيوب`/`الشركه` decide less than
+  `رؤيه`), a question word (`مين ايه فين كام امتى ازاي ليه`, who/what/where...) 0.6 and is required, any other function
+  word (`اللي`, `دي`, `the`) 0.6. A phrase counts only if a content word was found; phrases of function words only
+  (`انت مين`, `فين`, `who are you`) must occur whole and in order. The row's score is its best phrase; ties go to the
+  row that covers more of the question, then to the earlier row.
+* **Threshold.** A row needs a phrase score of at least **0.7** (`MIN_SCORE`): both words of a two-word phrase, two of
+  three content words, a single-word keyword exactly or one letter off. Below that Q gives the fallback, and because
+  `addressed_enough()` answers a non-fallback match without the wake word, this is what keeps room chatter unanswered
+  (`python3 q_yanshee.py --md Q_Brain_Brief_Yanshee_ar.md --selftest` has 15 chatter sentences that must stay fallback).
+* **Guard row.** The prices / safety / projects row still wins whenever one of its phrases is present with exact
+  stems (no one-letter slips there), before any scoring.
+* `--text` prints the chosen row with its score; `q_yanshee.explain(question, rules)` lists every row's score when a
+  sentence lands on the wrong row, and the fix is normally a phrase in the table, not code. Known weak spots: the bare
+  keywords `فين` and `مكتب` (kept from the original table) make Q answer any "where is X" / "the office" sentence.

@@ -24,6 +24,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+from q_yanshee import for_speech  # noqa: E402  the same cleaning the robot-side script uses
+
 sys.path.insert(0, HERE)
 from cloud_asr import _env  # noqa: E402  (reads llm_model/.env too)
 
@@ -178,6 +181,20 @@ ENGINES = {"voicetut": VoiceTutTTS, "munsit": MunsitTTS, "piper": PiperTTS}
 DEFAULT_VOICE = {"voicetut": "Ahmed", "munsit": "Fares", "piper": "ar_JO-kareem-medium"}
 
 
+class Spoken(object):
+    """An engine whose synth() first turns the written reply into what the voice should say (q_yanshee.for_speech:
+    no '!' or '?' noises, no markdown)."""
+
+    def __init__(self, engine):
+        self.engine = engine
+
+    def __getattr__(self, name):
+        return getattr(self.engine, name)
+
+    def synth(self, text):
+        return self.engine.synth(for_speech(text))
+
+
 def make_tts(spec, device=None, steps=32):
     """'voicetut', 'voicetut:Hassan', 'munsit:Fares', 'piper:ar_JO-kareem-medium' -> engine with .name, .sr, .synth(text)."""
     engine, _, voice = spec.partition(":")
@@ -186,8 +203,8 @@ def make_tts(spec, device=None, steps=32):
         raise ValueError("unknown TTS engine %r (choose from %s)" % (engine, ", ".join(ENGINES)))
     voice = voice.strip() or DEFAULT_VOICE[engine]
     if engine == "voicetut":
-        return VoiceTutTTS(voice, device=device, steps=steps)
-    return ENGINES[engine](voice)
+        return Spoken(VoiceTutTTS(voice, device=device, steps=steps))
+    return Spoken(ENGINES[engine](voice))
 
 
 if __name__ == "__main__":  # python3 asr/tts_backends.py munsit:Fares "نص" out.wav
