@@ -489,12 +489,61 @@ modes (`--wake`) and the live pipeline, where it is on by default with `--brain`
   a human Egyptian "يا كيو" should land closer, but check the "not for Q" lines on the page after the first real session and
   widen the regex if a new spelling shows up.
 
+## 10g. Punctuation noises in the voice, and questions that went unanswered (2026-12-01)
+
+Two things seen in a live run with the robot's microphone (`--robot`, VoiceTut voice):
+
+- `!` and `?` (and the Arabic `؟`) in the brain's replies came out of the voice as odd noises. Fix: `q_yanshee.for_speech`
+  turns them into full stops and drops markdown/bracket characters; `tts_backends.make_tts` wraps every engine with it
+  (`Spoken`), and the robot-side `speak()` applies it too. The page and the logs keep the written punctuation.
+- "مين مؤسس الشركة؟" asked 66 s after the last exchange was logged "not for Q": the wake-word rule answered only within
+  15 s of the last exchange. Fix: a sentence that matches one of the brain's own rows is answered without the wake word
+  (`q_yanshee.addressed_enough`); only sentences the brain has no row for (the fallback) still need "يا كيو" or the
+  follow-up window, so room chatter is not answered with the fallback line as it was before 10f. `--strict-wake`
+  restores the plain rule. Checked on the brain: "مين مؤسس الشركة؟" and "ازيك" are answered, "أكيد" and "الجو عامل ايه"
+  are not.
+- The same run found no TV on the office network (`no TV found (still scanning every 30 s)`): the 85-inch set was off
+  or on another network; Q kept listening and speaking as designed.
+
+## 10h. Similar questions: stems, one-letter slips and a score threshold (2026-12-01)
+
+The brain answered only when a keyword of a row appeared more or less literally ("مكتبكم فين" yes, "مكاتبكم فين" no;
+"رؤية كيوب ايه" went to "What is Cube?" because of "كيوب ايه"). `best_answer` now works on word stems, allows a
+one-letter difference on longer words, scores how much of a keyword phrase the question covers, and keeps a threshold
+(0.7) under which the fallback wins; see README "How the brain matches a question" for the rules. Things learned while
+tuning it on 50 paraphrases and 60 chatter sentences:
+
+- A score threshold alone is not enough: a phrase made of a filler word and one content word ("انت روبوت", "عن كيوب") was
+  passing on the content word alone, and "الشركه دي ايه" matched "الشركة دي كبيرة". Two rules fixed it without touching the
+  table: the question word of a phrase is mandatory (a question template without its "ايه/مين" is not a question), and
+  function words weigh 0.6, so a two-word phrase needs both words unless the word is a keyword on its own.
+- Words that several rows share ("كيوب", "الشركه", "رؤيه" after the Saudi "رؤية 2030") carry less weight (0.7 for two rows,
+  0.5 for more). Without that, the generic "كيوب ايه" beat every specific row that also mentions Cube.
+- Stems collide: "انشائي" (structural) and "أنشأ" (founded) both stem to "انشا", which sent "مين اللي أنشأ كيوب" to the
+  price/safety guard; "تانيه" is the function word "تاني"; "الفين" (2000) is not ال + "فين". Fixed by dropping "انشائي" from
+  the guard (kept "سلامه انشائيه"), checking stop words by stem, and a no-strip list.
+- Fuzzy matching on 4-letter Arabic words is dangerous (roots are three letters: "عميل"/"جميل", "فريق"/"طريق", "اشرف"/"اشرب"),
+  so 4-letter words only accept an inserted or dropped letter, and the guard row accepts no slips at all. 4-letter
+  substitutions that the recogniser does produce ("قيوب" for "كيوب") are therefore still missed; the table carries the
+  spelling variants instead.
+- The Arabic table grew from 152 to 742 keywords over 14 rows (every original keyword kept, TV column unchanged:
+  founder.mp4 and welcome.mp4), with phrases like "مين صاحب/مؤسس/رئيس/مالك كيوب/الشركه" using the new a/b syntax. Dropped
+  from the drafts after the chatter test: "عامل ايه" (greeting; "الجو عامل ايه"), "ايه ده", "انت بتاع مين", "انا ماشي",
+  "اجي ازاي", "رايحين فين", "المدير" alone (the managing director is a different person in Part 2), city names that are not
+  in the brief (Riyadh, Jeddah). The English founder row got "who founded" and friends (self-test 26/26).
+- Still answered from chatter, by keywords that were in the original table: a bare "فين" ("فين الريموت") and a bare
+  "مكتب" ("هات كرسي من المكتب التاني") go to the office row. Removing `فين` and `مكتب` as single keywords (keeping
+  "مكتبكم فين", "انتوا فين", "المكتب فين", ...) is the obvious next step if that shows up in a live session.
+- Self-tests: `--md Q_Brain_Brief_Yanshee_ar.md --selftest` 57/57 (12 original + 30 paraphrases + 15 chatter),
+  `--selftest` 26/26; both also pass with `--internal`, where the Part 2 rows match as before (one improvement: "tell me
+  about the leadership" now reaches its internal row).
+
 ## 11. Open items / suggested next steps
 
 1. Done 2026-11-03: Cohere + Sygma is `--model cohere` in `live_arabic_web.py` (Whisper stays the default, Munsit
    is the cloud option; §10b). Still open: compare the three recognisers on the user's own voice through the page.
 2. Use a headset or close microphone for any serious live test; the built-in mic picks up room speech.
-3. `q_yanshee.py`: add `who founded` to the founder row's keywords (self-test 12/12); fix `listen()` to use
+3. `q_yanshee.py`: (`who founded` added 2026-12-01, matcher rewritten, §10h) fix `listen()` to use
    the Yanshee dictation functions; try `from YansheeRobot import YanAPI`; test English dictation on the robot.
 4. Egyptian benchmark extensions, if budget allows: ElevenLabs on the full hour; Google (`ar-EG`) or Azure
    (`ar-EG`); Audar-ASR-V1-Turbo and Jais-ASR (8-bit) locally; the unused Casablanca validation split as a

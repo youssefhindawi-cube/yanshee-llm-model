@@ -42,6 +42,7 @@ MAX_WORDS = 60  # about 25-30 seconds of speech
 
 # ---------------------------------------------------------------- knowledge (from the md)
 AR = re.compile(r"[\u0600-\u06ff]")
+NO_STRIP = {"الفين"}   # "الفين" is 2000 in speech ("سنة الفين"), not ال + فين (where)
 
 
 def norm(text):
@@ -59,7 +60,7 @@ def norm(text):
         if AR.match(w):
             if len(w) > 3 and w[0] in "وف":
                 w = w[1:]
-            if len(w) > 4 and w.startswith("ال"):
+            if len(w) > 4 and w.startswith("ال") and w not in NO_STRIP:
                 w = w[2:]
         elif len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
             w = w[:-1]
@@ -98,8 +99,9 @@ def load_brain(md_path, internal=False):
             if keys.startswith("(anything else)"):
                 fallback = answer
                 continue
-            kws = [norm(k) for k in keys.split(",") if k.strip()]
-            rules.append({"title": title, "kws": kws, "answer": answer, "tv": tv,
+            raw = [k.strip() for k in keys.split(",") if k.strip()]
+            rules.append({"title": title, "kws": [norm(k) for k in raw], "pat": [keyword_slots(k) for k in raw],
+                          "answer": answer, "tv": tv,
                           "guard": title.startswith("Projects") or "المشاريع" in title})
 
     if internal:
@@ -116,7 +118,9 @@ def load_brain(md_path, internal=False):
                 body = re.sub(r"\*+", "", body)
                 label_words = [w for w in re.split(r"[^a-z\u0600-\u06ff]+", label.lower()) if len(w) > 3 or (AR.match(w) and len(w) > 2)]
                 rules.append({"title": "INTERNAL: " + label, "kws": [norm(w) for w in label_words],
+                              "pat": [keyword_slots(w) for w in label_words],
                               "answer": body, "guard": False, "internal": True})
+    weigh_shared_words(rules)
     if not fallback:
         fallback = "I don't have that information. I can tell you about our history, vision and offices, or find a colleague who can help."
     return rules, fallback
@@ -130,29 +134,201 @@ def tv_cell(title, rules):
     return ""
 
 
-def kw_in(k, q):
-    """Keyword k (normalised, space-padded) occurs in question q: as whole words, or, for keywords of 5+ letters,
-    as the start of a word, so Arabic suffixes do not hide it ("هتتكلفك" still matches "هتتكلف")."""
-    if k in q:
+# ---------------------------------------------------------------- matcher
+# A keyword cell is a list of phrases separated by commas; inside a phrase, a/b/c lists alternatives for one word
+# ("مين اسس/عمل/بدا كيوب/الشركه"). Each word of a phrase is a slot. Matching is by stems (stem()), so "مكتبكم",
+# "المكتب" and "مكاتبكم" all reach the keyword "مكتب", and a word may differ from the keyword by one letter when
+# both are long enough (fuzzy_ok()), which absorbs recogniser slips ("استديو", "ستوديو"). A row's score is the
+# best covered share of one of its phrases: content words weigh 1 (less when several rows share the word, see
+# weigh_shared_words()), question words (QWORDS: "مين", "ايه", "who", ...) QW_W, other function words (STOP) STOP_W,
+# and a fuzzy hit counts FUZZY_W of its word. A phrase counts only if at least one content word was found (or, for
+# phrases made of function words only, such as "انت مين" or "فين", if it occurs whole and in order).
+# Rows below MIN_SCORE lose to the fallback; addressed_enough() relies on that to leave room chatter alone.
+AR_PREFIXES = ("وال", "فال", "بال", "كال", "لل", "ال", "و", "ف", "ب", "ل", "ك")
+AR_SUFFIXES = ("كوا", "هم", "ها", "كم", "نا", "ني", "ين", "ون", "ات", "ي", "ه", "ت", "ك")
+QWORDS = set(u"مين ايه فين كام امتي ازاي ليه who what where when how why which".split())
+STOP = set((u"اللي الله انت انتي انتم انتو انتوا هو هي احنا انا ده دي دول في من عن علي مع لو هل يا كده بس طيب ممكن "
+            u"عايز عاوز قول قولي احكي احكيلي ايوه لا مش ولا بقي هنا تاني بالظبط يعني شويه اوي خالص جدا كمان طب يلا "
+            u"سمحت فضلك اعرف عارف عند عندك عندكم عندنا عندي انهارده النهارده دلوقتي "
+            u"is are am was were the a an you your do does did can could me i we us our about of to it this that "
+            u"tell please many much there here in on at for and or").split())
+MIN_SCORE = 0.7    # a phrase must be covered this much: both words of a two-word phrase, 2 of 3 content words, 3 of 4
+QW_W = 0.6         # a question word ("ايه", "مين", "what") is worth this much of a content word, and must be there
+STOP_W = 0.6       # any other function word ("اللي", "دي", "the") is worth this much
+FUZZY_W = 0.8      # a one-letter-off word is worth this much of an exact one
+SHARED_W = {0: 1.0, 1: 1.0, 2: 0.7}   # weight of a content word by the number of rows whose keywords use it (else 0.5)
+DIGITS = re.compile(r"[0-9]")
+STOP_STEMS = set()   # filled below stem(): the stems of STOP, so "تانيه" counts as the function word "تاني"
+
+
+def stem(w):
+    """Light Arabic stem of one normalised word: one prefix (و ف ب ل ك ال and the joined forms), then up to two
+    suffixes (كوا ها هم كم نا ني ين ون ات ي ه ت ك), never below 3 letters (4 after a one-letter prefix): "مكتبكم" ->
+    "مكتب", "رسالتكم" -> "رسال" (as "رساله" does), "الاهتمامات" -> "اهتمام". Non-Arabic words are returned as they are."""
+    if not AR.match(w) or w in NO_STRIP:
+        return w
+    for p in AR_PREFIXES:
+        if w.startswith(p) and len(w) - len(p) >= (4 if len(p) == 1 else 3):
+            w = w[len(p):]
+            break
+    for _ in (1, 2):
+        for x in AR_SUFFIXES:
+            if w.endswith(x) and len(w) - len(x) >= 3:
+                w = w[:-len(x)]
+                break
+    return w
+
+
+STOP_STEMS.update(stem(w) for w in STOP)
+
+
+def stems(text):
+    """The stemmed words of a sentence or keyword phrase."""
+    return [stem(w) for w in norm(text).split()]
+
+
+def keyword_slots(phrase):
+    """One keyword phrase -> [(alternative stems, weight, kind), ...], one slot per word; "a/b" in a word lists
+    alternatives. kind is "c" (content, weight 1), "q" (question word, QW_W) or "s" (other function word, STOP_W)."""
+    slots = []
+    for tok in phrase.split():
+        alts = []
+        for a in tok.split("/"):
+            alts.extend(norm(a).split())
+        if alts:
+            if all(a in QWORDS for a in alts):
+                slots.append(([stem(a) for a in alts], QW_W, "q"))
+            elif all(a in STOP or stem(a) in STOP_STEMS for a in alts):
+                slots.append(([stem(a) for a in alts], STOP_W, "s"))
+            else:
+                slots.append(([stem(a) for a in alts], 1.0, "c"))
+    return slots
+
+
+def weigh_shared_words(rules):
+    """A content word that several rows share ("كيوب", "الشركه", "ايه هي") says less about which row is meant than a
+    word only one row has ("رؤيه", "استوديو"): its slots weigh SHARED_W[rows that use it] (0.7 for two rows, 0.5 for
+    more), so "رؤية كيوب ايه" goes to Vision and not to the generic "كيوب ايه". Function-word slots keep STOP_W."""
+    rows_of = {}
+    for r in rules:
+        for slots in row_slots(r):
+            for alts, w, kind in slots:
+                if kind == "c":
+                    for a in alts:
+                        rows_of.setdefault(a, set()).add(r["title"])
+    for r in rules:
+        r["pat"] = [[(alts, SHARED_W.get(max(len(rows_of.get(a, ())) for a in alts), 0.5) if kind == "c" else w, kind)
+                     for alts, w, kind in slots] for slots in row_slots(r)]
+
+
+def fuzzy_ok(a, b):
+    """Edit distance <= 1 between two stems of 4+ letters: for 5+ letters any one change (substitution, insertion or
+    deletion), for 4-letter words only an inserted or dropped letter ("مكتب" ~ "مكاتب", but not "تراث" ~ "تراب").
+    Never for words with digits ("2030" is not "2050")."""
+    if a == b:
         return True
-    stem = k.strip()
-    return len(stem) >= 5 and " " not in stem and any(w.startswith(stem) for w in q.split())
+    la, lb = len(a), len(b)
+    if min(la, lb) < 4 or abs(la - lb) > 1 or DIGITS.search(a) or DIGITS.search(b):
+        return False
+    if la == lb:
+        return la >= 5 and sum(1 for x, y in zip(a, b) if x != y) <= 1
+    if la > lb:
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    return a[i:] == b[i + 1:]
+
+
+def word_match(k, w):
+    """How well question stem w stands for keyword stem k: 1 exact, 0.9 when w begins with a 4+ letter k and is at
+    most 3 letters longer ("سعود" in "سعوديا"), FUZZY_W one letter off, 0 otherwise."""
+    if k == w:
+        return 1.0
+    if len(k) >= 4 and w.startswith(k) and len(w) - len(k) <= 3:
+        return 0.9
+    if fuzzy_ok(k, w):
+        return FUZZY_W
+    return 0.0
+
+
+def phrase_score(slots, qs, exact=False):
+    """Covered share (0..1) of one keyword phrase in the question stems qs, and {question position: slot weight}
+    for the words it used. A phrase with a question word needs that word ("الشركه دي ايه" is not "الشركه دي").
+    exact=True (guard rows) accepts only exact or prefix hits of every slot."""
+    got, total, used, content = 0.0, 0.0, {}, False
+    for alts, w, kind in slots:
+        total += w
+        best, where = 0.0, None
+        for i, q in enumerate(qs):
+            for a in alts:
+                m = word_match(a, q)
+                if m > best:
+                    best, where = m, i
+        if (exact and best < 0.9) or (kind == "q" and not best):
+            return 0.0, {}
+        if best:
+            got += w * best
+            used[where] = w
+            if kind == "c":
+                content = True
+    if not total:
+        return 0.0, {}
+    if content and not exact:
+        return got / total, used
+    # function words only, or no content word found: the whole phrase must be there, in order
+    n = len(slots)
+    for i in range(len(qs) - n + 1):
+        if all(qs[i + j] in slots[j][0] for j in range(n)):
+            return 1.0, dict((i + j, slots[j][1]) for j in range(n))
+    return 0.0, {}
+
+
+def row_slots(r):
+    """The compiled phrases of a row (built here for rows made without load_brain())."""
+    if "pat" not in r:
+        r["pat"] = [keyword_slots(k) for k in r["kws"]]
+    return r["pat"]
+
+
+def row_score(r, qs):
+    """(best phrase share, weight of the question words the row's good phrases cover) for ranking rows."""
+    best, used = 0.0, {}
+    for slots in row_slots(r):
+        sc, u = phrase_score(slots, qs)
+        if sc >= MIN_SCORE:
+            used.update(u)
+        if sc > best:
+            best = sc
+    return best, sum(used.values())
+
+
+def guard_hit(r, qs):
+    """A guard row (prices / safety / projects) fires on any phrase whose words are all there, exactly (no fuzzy)."""
+    return any(phrase_score(slots, qs, exact=True)[0] >= 1.0 for slots in row_slots(r))
+
+
+def explain(question, rules):
+    """Every row's (score, covered weight, title), best first: for --text and for tuning the table."""
+    qs = stems(question)
+    out = [(row_score(r, qs), r["title"]) for r in rules if not r["guard"]]
+    out.sort(key=lambda t: (-t[0][0], -t[0][1]))
+    return [(sc, cov, title) for (sc, cov), title in out]
 
 
 def best_answer(question, rules, fallback):
-    q = norm(question)
+    qs = stems(question)
     # safety first: price / safety / project questions always go to the human-hand-off answer
     for r in rules:
-        if r["guard"] and any(kw_in(k, q) for k in r["kws"] if len(k.strip()) > 3 or AR.search(k)):   # Arabic words are short
+        if r["guard"] and guard_hit(r, qs):
             return r["title"], trim_words(r["answer"])
-    best, best_score = None, 0
+    best, best_key = None, None
     for r in rules:
-        score = 0
-        for k in r["kws"]:
-            if kw_in(k, q):
-                score += len(k.strip().split())  # longer phrases count more
-        if score > best_score:
-            best, best_score = r, score
+        if r["guard"]:
+            continue
+        key = row_score(r, qs)                 # ties keep the earlier row
+        if key[0] >= MIN_SCORE and (best is None or key > best_key):
+            best, best_key = r, key
     if best:
         return best["title"], trim_words(best["answer"])
     return "(fallback)", fallback
@@ -230,6 +406,7 @@ def pc_speak(text):
 
 def speak(text, yan):
     print("Q:", text)
+    text = for_speech(text)
     if yan is not None:
         for name in ("sync_do_tts", "start_voice_tts"):
             fn = getattr(yan, name, None)
@@ -363,6 +540,53 @@ def selftest(rules, fallback):
         ("المبنى ده آمن", "Projects / prices / safety"),
         ("شكرا يا كيو مع السلامة", "Closing"),
         ("الجو عامل ايه النهارده", "(fallback)"),
+        # paraphrases: same questions, other words (stems, one-letter slips, question words)
+        ("مين اللي عمل شركة كيوب", "Who founded Cube?"),
+        ("مين مؤسس كيوب؟", "Who founded Cube?"),
+        ("مين صاحب الشركة دي", "Who founded Cube?"),
+        ("مين اللي أنشأ كيوب", "Who founded Cube?"),
+        ("الدكتور اشرف مين", "Who founded Cube?"),
+        ("كيوب اتأسست امتى", "Company history"),
+        ("الشركة بدأت سنة كام", "Company history"),
+        ("احكيلي قصة كيوب", "Company history"),
+        ("مكاتبكم فين", "Where are you?"),
+        ("مقركم فين بالظبط", "Where are you?"),
+        ("اجيلكم ازاي", "Where are you?"),
+        ("كيوب بتشتغل في ايه", "What is Cube?"),
+        ("ايه مجال الشركة", "What is Cube?"),
+        ("كيوب دي شركة ايه", "What is Cube?"),
+        ("اهتماماتكم ايه", "The Four Cares"),
+        ("ايه قيم كيوب", "The Four Cares"),
+        ("رؤية كيوب ايه", "Vision"),
+        ("حلمكم ايه", "Vision"),
+        ("الاستوديوهات بتاعتكم ايه", "How many studios?"),
+        ("عندكم كام استديو", "How many studios?"),
+        ("عندكم شغل برا مصر", "Saudi / Gulf work"),
+        ("القاهرة الفين وخمسين", "What is Cairo 2050?"),
+        ("انت روبوت ولا ايه", "Who is Q?"),
+        ("انت ذكاء اصطناعي", "Who is Q?"),
+        ("اقدر اسألك عن ايه", "Capabilities"),
+        ("صباح النور", "Greeting"),
+        ("اشوفك بعدين", "Closing"),
+        ("التصميم بيتكلف كام", "Projects / prices / safety"),
+        ("مين عملاءكم", "Projects / prices / safety"),
+        ("الشغل ده غالي", "Projects / prices / safety"),
+        # room chatter: nothing the brain should answer (addressed_enough() answers any non-fallback match)
+        ("هاتلي كوباية شاي لو سمحت", "(fallback)"),
+        ("انا هروح اشتري حاجة واجي", "(fallback)"),
+        ("الاجتماع هيبدأ الساعة كام", "(fallback)"),
+        ("ايه رأيك في الماتش امبارح", "(fallback)"),
+        ("ممكن تعلي الصوت شوية", "(fallback)"),
+        ("اكيد", "(fallback)"),
+        ("ماشي تمام", "(fallback)"),
+        ("عايز اشرب حاجة", "(fallback)"),
+        ("مين اللي جه النهارده", "(fallback)"),
+        ("الطريق كان زحمة اوي", "(fallback)"),
+        ("روح هات الورق من فوق", "(fallback)"),
+        ("الشركة دي كبيرة", "(fallback)"),
+        ("المحسن ده مين", "(fallback)"),
+        ("قول تاني لو سمحت", "(fallback)"),
+        ("انا تعبان شوية النهارده", "(fallback)"),
     ] if arabic else [
         ("hello there", "Greeting"),
         ("who are you", "Who is Q?"),
@@ -376,6 +600,22 @@ def selftest(rules, fallback):
         ("is this building safe", "Projects / prices / safety"),
         ("thank you goodbye", "Closing"),
         ("what is the weather", "(fallback)"),
+        # paraphrases
+        ("who established cube", "Who founded Cube?"),
+        ("who is the owner of the company", "Who founded Cube?"),
+        ("tell me about your offices", "Where are you?"),
+        ("what are your values", "The Four Cares"),
+        ("how many teams do you have", "How many studios?"),
+        ("do you work in saudi arabia", "Saudi / Gulf work"),
+        ("since when does cube exist", "Company history"),
+        ("what can you help me with", "Capabilities"),
+        ("what does a design cost", "Projects / prices / safety"),
+        # chatter
+        ("can you pass me the coffee", "(fallback)"),
+        ("let us go for lunch", "(fallback)"),
+        ("the meeting starts at ten", "(fallback)"),
+        ("sure", "(fallback)"),
+        ("that was a long drive this morning", "(fallback)"),
     ]
     bad = 0
     for q, want in cases:
@@ -399,6 +639,32 @@ WAKE_REPLY = {"ar": "أيوه، اتفضل.", "en": "Yes?"}
 
 
 GREETING_WAKE = re.compile(r"^\s*(hi|hello|هاي|اهلا|أهلا)", re.I)
+
+
+SPEECH_DROP = re.compile(u"[*_`#\u00ab\u00bb\"()\\[\\]<>|~^\u00b7\u2022]+")
+SPEECH_STOP = re.compile(u"[!?\u061f\u00a1]+")
+
+
+def for_speech(text):
+    """The text as the voice should say it: question and exclamation marks (Latin and Arabic) become full stops,
+    markdown and bracket characters go, repeated punctuation and spaces collapse. The voices (VoiceTut, Munsit, the
+    robot's TTS) turned '!' and '?' into odd noises; the written reply on the page keeps its punctuation."""
+    t = SPEECH_STOP.sub(".", text)
+    t = SPEECH_DROP.sub(" ", t)
+    t = re.sub(u"\\.(\\s*\\.)+", ".", t)
+    t = re.sub(u"[ \\t]+", " ", t)
+    t = re.sub(u" +([.,\u060c])", u"\\1", t)
+    return t.strip()
+
+
+def addressed_enough(addressed, question, rules, fallback):
+    """The wake-word gate, softened: a sentence that matches one of the brain's own rows (not the fallback) is for Q
+    even without "يا كيو" in it, so a visitor who asks a real question is answered; only sentences the brain has no
+    row for need the wake word (or the follow-up window). strict mode keeps the plain wake-word rule."""
+    if addressed:
+        return True
+    title, _ = best_answer(question, rules, fallback)
+    return title != "(fallback)"
 
 
 def wake_split(text):
@@ -487,8 +753,8 @@ def main():
         if not a.text:
             print("Heard:", heard)
         addressed, rest = wake_split(heard)
-        if a.wake and not addressed:
-            continue                       # not addressed to Q
+        if a.wake and not addressed_enough(addressed, heard, rules, fallback):
+            continue                       # not addressed to Q, and nothing the brain knows
         if addressed:                      # remove "Hey Q" so it is not mistaken for a greeting
             if not rest:
                 speak(WAKE_REPLY["ar" if re.search("[\u0600-\u06ff]", fallback) else "en"], yan)
@@ -496,7 +762,8 @@ def main():
             heard = rest
         title, answer = best_answer(heard, rules, fallback)
         if a.text:
-            print("[matched: %s]" % title)
+            top = explain(heard, rules)[:1]
+            print("[matched: %s%s]" % (title, "  score %.2f" % top[0][0] if top and title != "(fallback)" and not title.startswith("Projects") and "المشاريع" not in title else ""))
         if tv is not None:                 # the TV starts with the voice, not after it
             note = tv.act(parse_action(tv_cell(title, rules)))
             if note:

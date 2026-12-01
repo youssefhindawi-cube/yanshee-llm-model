@@ -314,7 +314,7 @@ def load_q_brain(path, internal=False):
     rules, fallback = q_yanshee.load_brain(path, internal=internal)
     lang = "ar" if re.search("[\u0600-\u06ff]", fallback) else "en"
     return {"rules": rules, "fallback": fallback, "best_answer": q_yanshee.best_answer, "n": len(rules),
-            "wake_split": q_yanshee.wake_split, "tv_cell": q_yanshee.tv_cell, "wake_reply": q_yanshee.WAKE_REPLY[lang], "wake_title": "Wake · يا كيو" if lang == "ar" else "Wake · Hey Q"}
+            "wake_split": q_yanshee.wake_split, "tv_cell": q_yanshee.tv_cell, "addressed_enough": q_yanshee.addressed_enough, "wake_reply": q_yanshee.WAKE_REPLY[lang], "wake_title": "Wake · يا كيو" if lang == "ar" else "Wake · Hey Q"}
 
 
 def set_robot_volume(hub, value):
@@ -381,9 +381,10 @@ def worker(hub, asr, det, a, log, brain=None, tts=None):
         ev = {"type": "final", "text": text, "time": time.strftime("%H:%M:%S"), "audio_s": len(audio) / RATE, "proc_s": time.time() - t,
               "conf": round(asr.last_conf, 3), "unclear": asr.last_conf < a.min_conf}
         question = text
-        if brain is not None and not a.no_wake:   # only answer when addressed ("يا كيو ...") or shortly after the last exchange
-            addressed, question = brain["wake_split"](text)
-            ev["ignored"] = not addressed and time.time() > attention["until"]
+        if brain is not None and not a.no_wake:   # answer when addressed ("يا كيو ..."), shortly after the last exchange, or
+            addressed, question = brain["wake_split"](text)   # (unless --strict-wake) when the sentence matches a row of the brain
+            known = (not a.strict_wake) and brain["addressed_enough"](False, question, brain["rules"], brain["fallback"])
+            ev["ignored"] = not addressed and not known and time.time() > attention["until"]
         if a.dump:
             stamp = time.strftime("%H%M%S")
             save_wav(os.path.join(a.dump, "phrase_%s_raw.wav" % stamp), audio)
@@ -482,6 +483,8 @@ def main():
     ap.add_argument("--brain", help="Q brain Markdown (e.g. Q_Brain_Brief_Yanshee_ar.md): each final transcript is answered by Q as text")
     ap.add_argument("--internal", action="store_true", help="with --brain: also load the internal Part 2 answers (private tests only)")
     ap.add_argument("--no-wake", action="store_true", help="with --brain: answer everything heard. Default: only sentences with the wake word (يا كيو / Hey Q), plus follow-ups within --wake-window")
+    ap.add_argument("--strict-wake", action="store_true", help="with --brain: answer only after the wake word or within --wake-window; default: a sentence "
+                    "that matches one of the brain's rows is answered without the wake word too (only unknown sentences need it)")
     ap.add_argument("--wake-window", type=float, default=15.0, help="seconds after a wake word or an answer during which Q answers without the wake word again (default 15)")
     ap.add_argument("--speak", help="with --brain: speak the replies. voicetut[:Speaker] (local Egyptian, e.g. voicetut:Hassan; names: Ahmed, Ali, Hassan, Karim, Mahmoud, Mohammed, Mostafa, Ramy, Shaker, Tareq, Yehia, Youssef, Hadeer, Hanan, ...), munsit[:Voice] (cloud, e.g. munsit:Fares), piper[:voice]")
     ap.add_argument("--tts-device", default=None, help="for --speak voicetut: cuda (default) or cpu; use cpu if the GPU is full")

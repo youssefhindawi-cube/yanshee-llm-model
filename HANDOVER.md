@@ -156,8 +156,11 @@ sound comes 1.5 to 2.5 s after the text reply.
   should reuse that socket.
 - **Echo gating**: the robot hears its speakers at about -42 dBFS, so the mic is gated from send until sound plus
   `--robot-tail` (0.6 s), using a measured 0.85 s lag. Changing the volume over REST plays a tip sound; gated too.
-- **Without the wake word Q answers everything** it hears in the room. The wake word is on by default now; watch the
-  "not for Q" lines for unexpected spellings of "يا كيو".
+- **The wake word, since 1 Dec 2026:** a sentence that matches a row of the brain is answered without "يا كيو"; only
+  unknown sentences need the wake word or the 15 s follow-up window (`--strict-wake` for the plain rule, `--no-wake`
+  to answer everything). Watch the "not for Q" lines for unexpected spellings of "يا كيو".
+- **Replies are cleaned before the voice says them** (`q_yanshee.for_speech`): `! ? ؟` become full stops, markdown
+  goes; the voices made noises of them. Write the brain file naturally; the page shows the written text.
 - **`q_yanshee.py` on the robot** still calls the chatbot endpoint `sync_do_voice_asr`; it should use the dictation
   functions (`sync_do_voice_iat` / `get_voice_iat`). Both are Chinese cloud services, so this path is not the show
   path anyway.
