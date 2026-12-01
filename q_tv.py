@@ -232,8 +232,12 @@ def discover(log=None, hosts_limit=1022):
 # ------------------------------------------------------------------ waking a Samsung TV from standby
 # Ported from yanshee_sim/tv_cast/robot/rcast.py (the robot's caster), where it was proven on the office TV on
 # 10 Nov 2026: Wake-on-LAN does nothing on these sets, the remote-control API's KEY_POWER does. Python 3.5, stdlib.
-WAKE_NAME = "YansheeQ"  # this client's name on the TV's "allowed devices" list
+WAKE_NAME = "ClaudeRemote"  # the client name this laptop is already paired with (tv_cast/laptop/tv-open); a token belongs to a name
 TOKEN_DIR = os.path.join(os.path.expanduser("~"), ".cache", "q_tv")
+TOKEN_FILES = (  # where a pairing token may already be: Q's own, tv-open's (the laptop, 9 Nov 2026), the robot caster's
+    lambda ip: os.path.join(TOKEN_DIR, "%s.token" % ip),
+    lambda ip: os.path.join(os.path.expanduser("~"), ".config", "tv-open", "%s.token" % ip),
+    lambda ip: os.path.join(os.path.expanduser("~"), ".tv-token"))
 WAKE_WAIT_S = 25.0  # how long to wait for the video player (port 9197) after the power key
 
 
@@ -292,8 +296,9 @@ def token_path(ip):
 
 
 def read_token(ip):
-    """The pairing token for this TV: ~/.cache/q_tv/<ip>.token, else ~/.tv-token (the robot caster's file)."""
-    for p in (token_path(ip), os.path.join(os.path.expanduser("~"), ".tv-token")):
+    """The pairing token for this TV: ~/.cache/q_tv/<ip>.token, else ~/.config/tv-open/<ip>.token (the laptop's
+    tv-open pairing, same client name), else ~/.tv-token (the robot caster's file)."""
+    for p in [f(ip) for f in TOKEN_FILES]:
         try:
             if os.path.isfile(p):
                 t = open(p).read().strip()
