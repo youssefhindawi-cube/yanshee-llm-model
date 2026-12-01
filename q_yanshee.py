@@ -96,12 +96,13 @@ def load_brain(md_path, internal=False):
                 continue
             keys, title, answer = cells[0], cells[1], cells[2]
             tv = cells[3] if len(cells) > 3 else ""          # optional TV column: a file in tv_media/ to show, or "stop"
+            gesture = cells[4] if len(cells) > 4 else ""     # optional gesture column: wave, bow, none, ... (q_gestures.py)
             if keys.startswith("(anything else)"):
                 fallback = answer
                 continue
             raw = [k.strip() for k in keys.split(",") if k.strip()]
             rules.append({"title": title, "kws": [norm(k) for k in raw], "pat": [keyword_slots(k) for k in raw],
-                          "answer": answer, "tv": tv,
+                          "answer": answer, "tv": tv, "gesture": gesture,
                           "guard": title.startswith("Projects") or "المشاريع" in title})
 
     if internal:
@@ -131,6 +132,14 @@ def tv_cell(title, rules):
     for r in rules:
         if r["title"] == title:
             return r.get("tv", "")
+    return ""
+
+
+def gesture_cell(title, rules):
+    """The gesture column of the row best_answer() picked ("" when the row has none, or for the fallback)."""
+    for r in rules:
+        if r["title"] == title:
+            return r.get("gesture", "")
     return ""
 
 
@@ -700,7 +709,9 @@ def main():
     ap.add_argument("--tv-rescan", type=float, default=30, help="seconds between searches while no TV is found (default %(default)s)")
     ap.add_argument("--tv-media", default=None, help="folder with the TV files (default: tv_media/ next to the --md file)")
     ap.add_argument("--tv-port", type=int, default=8809, help="port this machine serves the TV files on (default %(default)s)")
-    ap.add_argument("--tv-wake", default="on", choices=["on", "off"], help="wake the last TV used from standby (default on)")
+    ap.add_argument("--tv-wake", default="on", choices=["on", "off"], help="wake the TV from standby when a reply first needs it (default on)")
+    ap.add_argument("--tv-off-after", type=float, default=90, help="switch the TV off after this many seconds with no TV action and nothing playing, "
+                    "and at exit (power key, only when the TV is on); 0 = never (default %(default)s)")
     a = ap.parse_args()
 
     if not os.path.exists(a.md):
@@ -737,8 +748,8 @@ def main():
         from q_tv import TvCaster, parse_action
         try:
             tv = TvCaster(a.tv, a.tv_media or os.path.join(os.path.dirname(os.path.abspath(a.md)), "tv_media"),
-                          port=a.tv_port, rescan=a.tv_rescan, wake=a.tv_wake == "on").start()
-            print("TV layer: looking for %s on the network (in the background)" % ("a TV" if a.tv == "auto" else a.tv))
+                          port=a.tv_port, rescan=a.tv_rescan, wake=a.tv_wake == "on", off_after=a.tv_off_after).start()
+            print("TV layer: looking for %s on the network (in the background; a TV in standby is woken at the first video)" % ("a TV" if a.tv == "auto" else a.tv))
         except OSError as e:
             print("WARNING: TV layer off, cannot serve files on port %d: %s. Q keeps running without the TV." % (a.tv_port, e))
 
