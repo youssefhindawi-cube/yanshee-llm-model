@@ -10,7 +10,10 @@ What the robot does (the "الحركة (Gesture)" column of the brain's quick-an
     thanks / goodbye rows    -> the "bow" built-in
     the wake reply ("yes?")  -> a short look toward the listener (one head turn and back)
     everything else ("talk") -> small head turns as if scanning the audience, plus a subtle lift of both forearms;
-                                as many turns as the reply is long (0.45 s per word, 2.5-20 s), head back to centre at the end
+                                as many turns as the reply is long (0.45 s per word, 2.5-20 s)
+Every gesture ends the same way (voice finished, STOP, a new reply replacing it): once a built-in still playing has ended
+(the motion state is polled, bounded), the six arm servos and the head go back to the standing rest pose (REST_POSE below,
+the robot's reset pose) in one smooth servo command of about 0.7 s. The legs are never part of it.
 
 Gesture cells:  wave | wave right | bow | raise | stretch | beckon | hug | victory | look | talk | none,
 or the exact name of an upper-body built-in from the robot's motion list (RaiseRightHand, H_Wave_R, Hd_SwivelH, ...),
@@ -23,7 +26,8 @@ robot is already playing a motion (GET /v1/motions says run). Every REST call ha
 and never raises into the pipeline; without a reachable robot Q keeps talking.
 
 REST (YanAPI, port 9090 on the robot; the same paths and bodies as yanshee_sim/yanshee_sim/rest.py):
-    PUT  /v1/motions        {"operation": "start"|"stop", "motion": {"name", "direction", "speed", "repeat"}, "timestamp", "version"}
+    PUT  /v1/motions        {"operation": "start"|"stop", "motion": {"name", "speed", "repeat"[, "direction"]}, "timestamp", "version"}
+                            ("direction" only when the motion takes one: the robot answers HTTP 400 to "direction": "")
     GET  /v1/motions        data: {"name", "status": "run"|"idle", "timestamp"}
     PUT  /v1/servos/angles  {"angles": {"NeckLR": 60}, "runtime": 500}      GET /v1/servos/angles?names=NeckLR&names=...
 
@@ -52,9 +56,20 @@ NECK, NECK_MIN, NECK_MAX = "NeckLR", 45, 135
 CENTRE = 90
 ARMS = ("RightShoulderRoll", "RightShoulderFlex", "RightElbowFlex", "LeftShoulderRoll", "LeftShoulderFlex", "LeftElbowFlex")
 SERVOS = ARMS + (NECK,)                    # the only servos this layer ever moves
-# A subtle "talking with the hands" offset from the pose read before the gesture: forearms up a little (the robot's own
-# raise/wave built-ins move RightShoulderFlex down from 140 and RightElbowFlex down from 165; the left side mirrors, 180-x)
+# The standing rest pose of the servos this layer moves, in servo degrees: copied from RESET_POSE in
+# yanshee_sim/yanshee_sim/servos.py (UBTECH's BehaviorEditor "init" pose and the first/last frame of app-made .hts motions;
+# the legs of that pose are left out on purpose). Every gesture ends by moving the arms and the head here. If this robot's
+# reset pose differs (GET /v1/servos/angles after its "reset" built-in), change the numbers in both files.
+REST_POSE = {"RightShoulderRoll": 90, "RightShoulderFlex": 140, "RightElbowFlex": 165,
+             "LeftShoulderRoll": 90, "LeftShoulderFlex": 40, "LeftElbowFlex": 15, NECK: CENTRE}
+REST_MS = 700                              # the smooth move back to the rest pose (ms)
+REST_WAIT_S = 20.0                         # the longest wait for a built-in still playing before the arms are lowered
+# A subtle "talking with the hands" lift from the rest pose: forearms up a little (the robot's own raise/wave built-ins
+# move RightShoulderFlex down from 140 and RightElbowFlex down from 165; the left side mirrors, 180-x). Absolute targets,
+# never relative to a pose read from the robot: a gesture interrupted half-way must not hand raised arms on to the next.
 HANDS_UP = {"RightShoulderFlex": -22, "RightElbowFlex": -30, "LeftShoulderFlex": 22, "LeftElbowFlex": 30}
+HANDS_LIFTED = dict((k, REST_POSE[k] + v) for k, v in HANDS_UP.items())
+HANDS_HOME = dict((k, REST_POSE[k]) for k in HANDS_UP)
 SEC_PER_WORD, TALK_MIN_S, TALK_MAX_S = 0.45, 2.5, 20.0
 
 # The robot's parametric built-ins that keep the feet planted (name -> directions it takes; YanAPI start_play_motion).
@@ -206,7 +221,7 @@ class Gestures(object):
             self.log("    gesture choice failed: %s" % e)
             return None
         with self.lock:
-            self.cancel.set()                                 # the previous gesture winds down (head back to centre)
+            self.cancel.set()                                 # the previous gesture winds down (arms down, head to centre)
             prev, self.cancel, self.hard = self.thread, threading.Event(), threading.Event()
             self.current = label if steps else None
             if steps:
@@ -215,9 +230,9 @@ class Gestures(object):
         return note
 
     def stop(self, hard=False):
-        """The voice ended (or STOP): no further steps, the head back to centre. A built-in motion that has started plays to
-        its end (a few seconds, ending in the standing pose: stopping a bow half-way would leave the robot leaning) unless
-        hard=True, which stops it where it is. Returns at once."""
+        """The voice ended (or STOP): no further steps, then the arms down to the rest pose and the head back to centre. A
+        built-in motion that has started plays to its end first (a few seconds, ending in the standing pose: stopping a bow
+        half-way would leave the robot leaning) unless hard=True, which stops it where it is. Returns at once."""
         if not self.enabled:
             return
         with self.lock:
@@ -253,6 +268,7 @@ class Gestures(object):
 
     # ------------------------------------------------------------ running a gesture
     def _run(self, label, steps, cancel, hard, prev):
+        started = False                                       # something was sent: end in the rest pose whatever happens
         try:
             if prev is not None:
                 prev.join(31)                                 # one gesture at a time: the previous one ends first
@@ -265,6 +281,7 @@ class Gestures(object):
                 self.stats["skipped"] += 1
                 self.log("    gesture %s skipped: the robot is playing %s" % (label, state.get("name") or "a motion"))
                 return
+            started = True
             for step in steps:
                 if cancel.is_set():
                     break
@@ -277,6 +294,11 @@ class Gestures(object):
         except Exception as e:                                # pragma: no cover - belt and braces
             self._warn("run", "    gesture %s failed: %s" % (label, e))
         finally:
+            if started:
+                try:
+                    self._settle(label)
+                except Exception as e:                        # pragma: no cover
+                    self._warn("settle", "    gesture %s: arms not lowered: %s" % (label, e))
             with self.lock:
                 if self.thread is threading.current_thread():
                     self.current = None
@@ -290,29 +312,49 @@ class Gestures(object):
             self._motion("stop", name, direction, repeat)
 
     def _look(self, secs, cancel):
+        """One small head turn toward the listener; _settle() brings it back to centre."""
         side = random.choice((-1, 1))
         self._angles({NECK: CENTRE + side * 18}, 600)
         cancel.wait(min(secs, 1.4))
-        self._angles({NECK: CENTRE}, 600)
-        cancel.wait(0.6)
 
     def _talk(self, secs, cancel):
-        """Scan the audience with small head turns and lift the forearms a little, for about secs; everything back after."""
-        home = self._read(ARMS)                               # the arms go back to where they were, the head to centre
+        """Scan the audience with small head turns and lift the forearms a little, for about secs. The arms and the head go
+        back to the rest pose in _settle() when the gesture ends, never to a pose read from the robot (an earlier version did,
+        and a gesture interrupted while its arms were still coming down handed the raised pose on to the next one)."""
         t0, side, n = time.time(), random.choice((-1, 1)), 0
-        if home:
-            self._angles(dict((k, home[k] + HANDS_UP[k]) for k in HANDS_UP if k in home), 900)
+        self._angles(HANDS_LIFTED, 900)
         while not cancel.is_set() and time.time() - t0 < secs - 0.8:
             self._angles({NECK: CENTRE + side * random.choice((14, 18, 22))}, 700)
             if cancel.wait(random.uniform(1.4, 2.2)):
                 break
             side, n = -side, n + 1
-            if home and n in (2, 6):                           # hands settle, and lift again on a long reply
-                self._angles(home if n == 2 else dict((k, home[k] + HANDS_UP[k]) for k in HANDS_UP if k in home), 900)
-        back = dict(home) if home else {}
-        back[NECK] = CENTRE
-        self._angles(back, 700)
-        cancel.wait(0.7)
+            if n in (2, 6):                                   # hands settle, and lift again on a long reply
+                self._angles(HANDS_HOME if n == 2 else HANDS_LIFTED, 900)
+
+    def _settle(self, label):
+        """The end of every gesture: the arms down to the standing rest pose and the head to centre, in one smooth servo
+        command (REST_MS), after any built-in still playing has ended (a servo command during a motion would fight it, so the
+        motion state is polled, at most REST_WAIT_S). The wait for the move to land is not cancellable: the next gesture
+        starts from the rest pose, not from arms half-way down."""
+        end = time.time() + REST_WAIT_S
+        while True:
+            state = self._motion_state()
+            if state is None:
+                return                                        # unreachable: already logged
+            if state.get("status") != "run":
+                break
+            if time.time() >= end:
+                self.log("    gesture %s: arms not lowered, the robot is still playing %s" % (label, state.get("name") or "a motion"))
+                return
+            time.sleep(0.25)
+        res = self._angles(REST_POSE, REST_MS)
+        if res is None:
+            return                                            # refused or gone: already logged
+        data = res.get("data")
+        stuck = sorted(n for n in REST_POSE if isinstance(data, dict) and data.get(n) is False)
+        if stuck:
+            self._warn("rest", "    gestures: the robot did not move %s to the rest pose (servo not in work mode?)" % ", ".join(stuck))
+        time.sleep(REST_MS / 1000.0)
 
     # ------------------------------------------------------------ REST
     def _rest(self, method, path, body=None, params=None):
@@ -361,7 +403,9 @@ class Gestures(object):
         if operation == "start" and name.lower() not in ALLOWED:   # the safety rule, whatever called us
             self.log("    gesture refused: %s is not an upper-body motion" % name)
             return None
-        motion = {"name": name, "direction": direction, "speed": "normal", "repeat": int(repeat)}
+        motion = {"name": name, "speed": "normal", "repeat": int(repeat)}
+        if direction:                                         # the robot's REST schema rejects "direction": "" (HTTP 400 on
+            motion["direction"] = direction                   # the real robot's bow); send the key only when there is one
         body = {"operation": operation, "motion": motion, "timestamp": int(time.time() * 1000),
                 "version": "v2" if name in LAYERS else "v1"}
         res = self._rest("PUT", "motions", body)
@@ -382,11 +426,6 @@ class Gestures(object):
         if res is not None:
             self.stats["sent"] += 1
         return res
-
-    def _read(self, names):
-        res = self._rest("GET", "servos/angles", params={"names": list(names)})
-        d = (res.get("data") or {}) if res else {}
-        return dict((n, d[n]) for n in names if isinstance(d.get(n), (int, float))) or None
 
 
 def main():

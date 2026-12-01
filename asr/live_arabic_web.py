@@ -8,8 +8,11 @@
   python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan    # spoken replies (local Egyptian voice)
   python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak munsit:Fares       # spoken replies (cloud voice)
   python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan --robot 192.168.89.99   # the robot's microphone and speakers (see robot_audio.py)
-  # with --brain the TV layer is on: at start it finds a TV on the network by itself (--tv off / IP / name); rows with a TV column
-  # (e.g. the greeting -> tv_media/welcome.mp4) play on it while Q speaks. No TV: a warning, and everything else runs (see q_tv.py)
+  # with --brain the TV layer is on: rows with a TV column (e.g. the greeting -> tv_media/welcome.mp4) play on a TV while Q speaks.
+  # With --robot the ROBOT drives the TV (--tv-via robot, the default then): q_tv.py and tv_media/ are copied to the Pi once, each
+  # TV action is a command on it, the robot wakes the TV from standby with its own pairing at the first video (15-25 s on the
+  # office set) and switches it off after --tv-off-after s idle (default 90) and at exit. Without --robot (or --tv-via laptop) this
+  # PC finds the TV on the network at start (--tv off / IP / name) and serves the files itself. No TV: a warning, all else runs (q_tv.py)
   # with --robot the gesture layer is on too (--gesture off to disable): the robot waves at a greeting, bows at a goodbye and turns
   # its head / lifts its hands while it talks, through its REST API; upper body only, never the legs (see q_gestures.py)
 
@@ -513,12 +516,16 @@ def main():
     ap.add_argument("--robot-password", default=None, help="ssh password on the robot (default: YANSHEE_PASSWORD or the factory one)")
     ap.add_argument("--robot-volume", type=int, default=100, help="the robot's speaker volume 0-100 at start (default 100 = max; set through its REST API only if it differs; the page has a slider too)")
     ap.add_argument("--robot-tail", type=float, default=0.6, help="seconds the robot's microphone stays muted after Q finishes talking")
-    ap.add_argument("--tv", default="auto", help="with --brain: the TV for each answer row's TV column (video/image in tv_media/). auto (default): find a TV on the network at start and keep looking if there is none; an IP; part of the TV's name; or off")
-    ap.add_argument("--tv-rescan", type=float, default=30, help="seconds between TV searches while none is found (default 30)")
+    ap.add_argument("--tv", default="auto", help="with --brain: the TV for each answer row's TV column (video/image in tv_media/). auto (default): the last TV used, else the first found on the network (the robot scans in --tv-via robot, this PC otherwise); an IP; part of the TV's name; or off")
+    ap.add_argument("--tv-via", default="auto", choices=["auto", "robot", "laptop"], help="who drives the TV: robot (the Yanshee wakes the TV, serves the video and controls it, over its ssh link; needs --robot) or "
+                    "laptop (this PC finds the TV at start and serves the files). auto (default): robot with --robot, else laptop")
+    ap.add_argument("--tv-off-after", type=float, default=90, help="switch the TV off after this many seconds with no TV action and nothing playing, and at exit "
+                    "(Samsung power key, sent only when the TV is on); 0 = Q never switches the TV off (default 90)")
+    ap.add_argument("--tv-rescan", type=float, default=30, help="laptop mode: seconds between TV searches while none is found (default 30)")
     ap.add_argument("--tv-media", default=None, help="folder with the TV files (default: tv_media/ next to the --brain file)")
-    ap.add_argument("--tv-port", type=int, default=8809, help="port this PC serves the TV files on (default 8809)")
-    ap.add_argument("--tv-wake", default="on", choices=["on", "off"], help="wake the last TV used from standby (Samsung power key after "
-                    "`python3 q_tv.py --pair`, Wake-on-LAN fallback); default on")
+    ap.add_argument("--tv-port", type=int, default=8809, help="laptop mode: port this PC serves the TV files on (default 8809)")
+    ap.add_argument("--tv-wake", default="on", choices=["on", "off"], help="wake the TV from standby when a reply first needs it (Samsung power key: the robot's "
+                    "own pairing in robot mode, `python3 q_tv.py --pair` or the tv-open pairing on this PC; Wake-on-LAN fallback); default on")
     ap.add_argument("--gesture", default="auto", help="with --brain: the robot moves while Q speaks (wave at a greeting, bow at a goodbye, head turns and hands otherwise; a row's 5th column picks another). auto (default): the --robot IP, else off; off; or an IP[:PORT] with the robot's REST API (e.g. a fake robot for tests)")
     ap.add_argument("--no-adapter", action="store_true", help="plain whisper-large-v3 without the Egyptian adapter")
     ap.add_argument("--language", default="ar", help="ar (default), en, ... or auto")
@@ -544,21 +551,47 @@ def main():
     if device == "cpu" and a.partial_every < 4:
         a.partial_every = 4
     hub = Hub()
+    robot = None
+    if a.robot:                               # the link object only (its ssh command, shared with the TV layer); connected after the models load
+        from robot_audio import RobotAudio
+        kw = {k: v for k, v in (("user", a.robot_user), ("password", a.robot_password)) if v}
+        robot = RobotAudio(a.robot, sink=hub.audio.put, tail=a.robot_tail, **kw)
     hub.tv, hub.tv_state = None, None
-    if a.brain and a.tv.lower() != "off":     # boot: search for a TV while the models load; everything runs with or without one
+    if a.brain and a.tv.lower() != "off":     # boot: the TV layer; everything runs with or without a TV
         sys.path.insert(0, os.path.dirname(HERE_DIR))
-        from q_tv import TvCaster
+        from q_tv import RobotTvCaster, TvCaster
 
         def tv_state(connected, text):
             hub.tv_state = {"connected": connected, "text": text}
             hub.publish(dict(type="tvstate", **hub.tv_state))
-        try:
-            hub.tv = TvCaster(a.tv, a.tv_media or os.path.join(os.path.dirname(os.path.abspath(a.brain)), "tv_media"), port=a.tv_port,
-                              rescan=a.tv_rescan, log=lambda m: print(m, flush=True), on_state=tv_state, wake=a.tv_wake == "on").start()
-            hub.tv_state = {"connected": False, "text": "searching for a TV..."}
-            print("TV layer: looking for %s on the network while the models load" % ("a TV" if a.tv == "auto" else a.tv), flush=True)
-        except OSError as e:
-            print("WARNING: TV layer off, cannot serve files on port %d: %s. Q keeps running without the TV." % (a.tv_port, e), flush=True)
+        tv_media = a.tv_media or os.path.join(os.path.dirname(os.path.abspath(a.brain)), "tv_media")
+        via = a.tv_via if a.tv_via != "auto" else ("robot" if robot is not None else "laptop")
+        if via == "robot" and robot is None:
+            print("WARNING: --tv-via robot needs --robot IP; the laptop drives the TV instead.", flush=True)
+            via = "laptop"
+        if via == "robot":                    # the robot copies nothing but what changed, scans nothing, wakes the TV at the first video
+
+            def robot_run(cmd, input=None, timeout=25):
+                r = robot._run(cmd, timeout=timeout, input=input)      # the audio's multiplexed ssh connection
+                return r.returncode, r.stdout, r.stderr
+            try:
+                hub.tv = RobotTvCaster(robot_run, host=a.robot, tv=a.tv, media_dir=tv_media, off_after=a.tv_off_after, user=robot.user,
+                                       log=lambda m: print(m, flush=True), on_state=tv_state, wake=a.tv_wake == "on").start()
+                print("TV layer: the robot at %s drives the TV (q_tv.py and tv_media/ are on it). Nothing is woken now: the first reply with a video "
+                      "wakes the TV, which takes 15-25 s on the office set, so that video starts late; the TV is switched off after %.0f s idle and at exit%s."
+                      % (a.robot, a.tv_off_after, "" if a.tv_off_after > 0 else " (off: never)"), flush=True)
+            except Exception as e:
+                print("WARNING: TV layer: %s. Falling back to casting from this PC." % e, flush=True)
+                via = "laptop"
+        if via == "laptop":                   # this PC searches for the TV while the models load, and serves the files
+            try:
+                hub.tv = TvCaster(a.tv, tv_media, port=a.tv_port, rescan=a.tv_rescan, log=lambda m: print(m, flush=True), on_state=tv_state,
+                                  wake=a.tv_wake == "on", off_after=a.tv_off_after).start()
+                hub.tv_state = {"connected": False, "text": "searching for a TV..."}
+                print("TV layer: looking for %s on the network while the models load (a TV in standby is woken at the first video)"
+                      % ("a TV" if a.tv == "auto" else a.tv), flush=True)
+            except OSError as e:
+                print("WARNING: TV layer off, cannot serve files on port %d: %s. Q keeps running without the TV." % (a.tv_port, e), flush=True)
     hub.gestures, hub.gesture_label = None, ""
     gesture_at = a.robot if a.gesture.lower() == "auto" else ("" if a.gesture.lower() == "off" else a.gesture)
     if a.brain and gesture_at:                # boot: the gesture layer checks the robot's REST API in the background
@@ -586,11 +619,7 @@ def main():
         print("voice:", tts.name, flush=True)
         model_label += "  ·  voice: " + tts.name
         hub.voice_label = tts.name
-    robot = None
-    if a.robot:
-        from robot_audio import RobotAudio
-        kw = {k: v for k, v in (("user", a.robot_user), ("password", a.robot_password)) if v}
-        robot = RobotAudio(a.robot, sink=hub.audio.put, tail=a.robot_tail, **kw)
+    if robot is not None:
         robot.connect(player=tts is not None)
         hub.volume = robot.get_volume()
         if hub.volume != max(0, min(100, a.robot_volume)):
@@ -617,10 +646,10 @@ def main():
         srv.server_close()
         if log:
             log.close()
+        if hub.tv is not None:               # before the robot link closes: in robot mode the TV is switched off over that link
+            hub.tv.close()
         if robot is not None:
             robot.close()
-        if hub.tv is not None:
-            hub.tv.close()
         if hub.gestures is not None:
             hub.gestures.close()
         if tts is not None and hasattr(tts, "close"):

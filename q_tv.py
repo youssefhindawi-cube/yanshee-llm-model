@@ -11,19 +11,32 @@ Boot (TvCaster.start, in a background thread, so speech recognition and the voic
      then read each device's description and keep those with an AVTransport service (= something that can play a URL);
   3. no TV: print a WARNING once and keep scanning every --tv-rescan seconds; Q keeps running without the TV.
      A TV that stops answering is dropped and searched for again.
-  4. a TV in network standby is woken: Samsung TVs keep their remote-control API (ports 8001/8002) up in standby,
-     so the last TV used is sent the POWER key over that API (the method the robot's caster yanshee_sim/tv_cast
-     uses; it needs one pairing, `python3 q_tv.py --pair`, approved on the TV's screen, the token kept in
-     ~/.cache/q_tv/), and a Wake-on-LAN packet to its MAC as a fallback (ignored by most Samsung sets).
+  4. a TV in network standby is woken only when a reply needs it (nothing is woken at start-up): Samsung TVs keep
+     their remote-control API (ports 8001/8002) up in standby, so the TV is sent the POWER key over that API (the
+     method the robot's caster yanshee_sim/tv_cast uses; it needs one pairing, `python3 q_tv.py --pair`, approved on
+     the TV's screen, the token kept in ~/.cache/q_tv/), and a Wake-on-LAN packet to its MAC as a fallback (ignored by
+     most Samsung sets). The office set takes 15-25 s to come on, so the first video starts late; the action waits.
+  5. the TV is switched off again after --tv-off-after seconds without a TV action and nothing playing, and at exit
+     (tv_off: the POWER key only when the TV's player port 9197 answers, because the key toggles).
 
 Casting is the method proven in yanshee_sim/tv_cast (rcast.py, tvcast): this machine serves the file over HTTP and
 tells the TV's renderer to play that URL (UPnP SetAVTransportURI + Play). Standard library only, Python 3.5-compatible,
 so it runs on the laptop and on the Yanshee alike.
 
+Two ways to run it from live_arabic_web.py (--tv-via):
+  laptop  TvCaster: this machine finds the TV, serves the files and talks to the TV (the original).
+  robot   RobotTvCaster (default with --robot): the ROBOT does all of that. At start this file and tv_media/ are copied
+          to the Pi (/home/pi/q_tv.py, /home/pi/tv_media/, only when changed, over the audio link's multiplexed ssh);
+          every TV action is then a command on the Pi: a cast is `sudo systemd-run --unit=q-tv-cast python3
+          /home/pi/q_tv.py FILE ...` (a transient unit, because a plain background process dies with the ssh session;
+          it serves the file until the TV has played it), stop/off are `python3 /home/pi/q_tv.py stop|off`. The robot
+          wakes the TV with its own pairing (~/.tv-token, client "YansheeRobot"). No local server, no local scan.
+
 TV actions (the "التلفزيون (TV)" column of the brain's quick-answer table):
     welcome.mp4          play the file once (files live in tv_media/ next to the brain .md, or --tv-media DIR)
     welcome.mp4 loop     play it and start it again whenever it ends, until another action replaces it
     stop                 stop whatever the TV is playing
+    off                  switch the TV off (only if it is on)
     (empty or -)         leave the TV as it is
 
 Choosing a TV: --tv auto (default: the last one used, else the first TV found), --tv off, --tv 192.168.1.6 (an IP),
@@ -31,19 +44,23 @@ or --tv "Q80" (part of the TV's name, when several are found).
 
 Try it on its own:
     python3 q_tv.py --scan                               # list the TVs on the network
-    python3 q_tv.py tv_media/welcome.mp4                 # find a TV and play the file once
+    python3 q_tv.py tv_media/welcome.mp4                 # find a TV (wake it if needed) and play the file once
     python3 q_tv.py --tv 192.168.1.6 stop
+    python3 q_tv.py off                                  # switch the last TV used off (nothing if it is off already)
 """
 from __future__ import print_function
 
+import hashlib
 import html
 import ipaddress
 import json
 import os
 import re
+import shlex
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -69,13 +86,15 @@ SKIP_IF = ("lo", "docker", "br-", "veth", "virbr", "tailscale", "tun", "tap", "w
 
 
 def parse_action(cell):
-    """Table cell -> None, {"stop": True} or {"file": name, "loop": bool}."""
+    """Table cell -> None, {"stop": True}, {"off": True} or {"file": name, "loop": bool}."""
     cell = (cell or "").strip().strip("`")
     if not cell or cell in ("-", "—", "–"):
         return None
     words = cell.split()
     if words[0].lower() == "stop":
         return {"stop": True}
+    if words[0].lower() == "off":
+        return {"off": True}
     return {"file": words[0], "loop": any(w.lower() == "loop" for w in words[1:])}
 
 
@@ -282,8 +301,8 @@ def standby_tvs(hosts, workers=64):
 
 def mac_of(ip):
     """The MAC the laptop's neighbour table has for ip (after a connection it is there), or ''."""
-    try:
-        out = subprocess.run(["ip", "neigh", "show", ip], capture_output=True, text=True, timeout=3).stdout
+    try:                                   # check_output, not run(capture_output=...): the robot's Python is 3.5
+        out = subprocess.check_output(["ip", "neigh", "show", ip], stderr=subprocess.STDOUT, timeout=3).decode("utf-8", "ignore")
     except Exception:
         return ""
     m = re.search(r"lladdr ([0-9a-f:]{17})", out)
@@ -449,11 +468,13 @@ def _ws_wait_connect(sock, timeout=12):
     raise IOError("no connect event")
 
 
-def samsung_power_key(ip, token, name=WAKE_NAME, hold=12):
-    """KEY_POWER over the remote-control WebSocket, the session held (pongs answered) until the TV's player comes up.
-    Returns True when the key was sent."""
+def samsung_power_key(ip, token, name=WAKE_NAME, hold=12, until=None):
+    """KEY_POWER over the remote-control WebSocket, the session held (pongs answered) until `until()` is true (default:
+    the TV's player port 9197 answers, i.e. the set woke up; tv_off passes the opposite) or `hold` seconds passed.
+    Returns True when the key was sent; False when the TV refused the token (ms.channel.unauthorized) or did not answer."""
     key = (b'{"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"KEY_POWER","Option":"false",'
            b'"TypeOfRemote":"SendRemoteKey"}}')
+    until = until or (lambda: tcp_open(ip, 9197))
     try:
         sock = _ws_connect(ip, token, name, timeout=8)
     except Exception:
@@ -471,12 +492,14 @@ def samsung_power_key(ip, token, name=WAKE_NAME, hold=12):
                 if op == 0x9:
                     sock.sendall(_ws_frame(payload, 0xA))
                 elif op == 0x1 and not sent:
+                    if b"ms.channel.unauthorized" in payload:   # this token is not the TV's: the key would be ignored
+                        return False
                     sock.sendall(_ws_frame(key))
                     sent = True
             if not sent and time.time() > end - hold + 3:
                 sock.sendall(_ws_frame(key))
                 sent = True
-            if tcp_open(ip, 9197):
+            if until():          # before the key too: a TV that is on already must not be toggled off
                 break
         return sent
     except Exception:
@@ -537,6 +560,42 @@ def wake_tv(ip, mac="", log=None, wait_s=WAKE_WAIT_S):
         time.sleep(2)
     log("tv: %s did not come on in %.0f s" % (ip, wait_s))
     return False
+
+
+OFF_WAIT_S = 20.0  # how long to wait for the player port to close after the power key
+
+
+def tv_off(ip, log=None, wait_s=OFF_WAIT_S):
+    """Switch the TV at ip off with the power key, ONLY if it is on (its player port 9197 answers): KEY_POWER toggles,
+    so a TV in standby is never sent it. Same tokens as the wake (read_tokens: on the robot ~/.tv-token as
+    "YansheeRobot"). Returns "off" (the port closed), "already off", "not paired", "no answer" (no token accepted) or
+    "still on" (key sent, port still open after wait_s)."""
+    log = log or (lambda m: None)
+    if not tcp_open(ip, 9197):
+        return "already off"
+    tokens = read_tokens(ip)
+    if not tokens:
+        log("tv: %s is on but this machine is not paired with it (python3 q_tv.py --pair); it stays on" % ip)
+        return "not paired"
+    gone = lambda: not tcp_open(ip, 9197)
+    sent = False
+    for t, name in tokens:
+        if samsung_power_key(ip, t, name, hold=8, until=gone):
+            sent = True
+            if name == WAKE_NAME:
+                save_token(ip, t)
+            break
+    if not sent:
+        log("tv: %s took none of the %d pairing token(s) on file; it stays on" % (ip, len(tokens)))
+        return "no answer"
+    end = time.time() + wait_s
+    while time.time() < end:
+        if gone():
+            log("tv: %s is off" % ip)
+            return "off"
+        time.sleep(1)
+    log("tv: %s is still on %.0f s after the power key" % (ip, wait_s))
+    return "still on"
 
 
 def load_last():
@@ -637,13 +696,16 @@ class TvCaster(object):
     """Finds and keeps a TV in the background and casts the brain's TV actions to it. Nothing here blocks the caller:
     act() returns at once, and without a TV it only says so."""
 
+    PENDING_S = 120.0  # an action asked while no TV was connected is run when one is found within this long
+
     def __init__(self, tv="auto", media_dir="tv_media", port=DEFAULT_PORT, cooldown=20.0, rescan=30.0, log=print,
-                 on_state=None, wake=True):
+                 on_state=None, wake=True, off_after=0.0, tick=5.0):
         self.target = (tv or "auto").strip()
-        self.wake_tv = wake  # wake a TV in standby (the last one used, or --tv IP) before giving up on a scan
+        self.wake_tv = wake  # wake a TV in standby (the last one used, or --tv IP) when a reply needs it; never at start
         self.woke_at = 0.0
         self.media_dir = os.path.abspath(media_dir)
         self.port, self.cooldown, self.rescan, self.log = port, cooldown, rescan, log
+        self.off_after, self.tick = off_after, tick   # switch the TV off after off_after s idle (0 = never); tick = idle check period
         self.on_state = on_state or (lambda connected, text: None)
         self.dev, self.ip = None, None
         self.status = "searching for a TV..."
@@ -651,11 +713,16 @@ class TvCaster(object):
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.lock = threading.Lock()
         self.current, self.loop, self.pushed_at = None, False, 0.0
+        self.pending, self.pending_at = None, 0.0   # a file asked for while no TV was connected (the TV being woken/found)
+        self.standby_ip = None                      # a TV seen in standby that is woken at the first video
+        self.is_off, self.tv_used, self.last_action = False, False, time.time()
         self.closed, self.wake, self.found = threading.Event(), threading.Event(), threading.Event()
 
     def start(self):
         threading.Thread(target=self._connector, daemon=True).start()
         threading.Thread(target=self._looper, daemon=True).start()
+        if self.off_after > 0:
+            threading.Thread(target=self._idler, daemon=True).start()
         return self
 
     # ------------------------------------------------------------ finding the TV
@@ -728,7 +795,7 @@ class TvCaster(object):
                 dev, devs = self._find()
                 if dev:
                     self.ip = local_ip_towards(dev["ip"])
-                    self.dev = dev
+                    self.dev, self.is_off, self.standby_ip = dev, False, None
                     save_last(dev)
                     others = [d["name"] + " (" + d["ip"] + ")" for d in devs if d is not dev and d["control"] != dev["control"]]
                     self.status = "%s (%s)" % (dev["name"], dev["ip"])
@@ -738,21 +805,38 @@ class TvCaster(object):
                     self.on_state(True, self.status)
                     self.found.set()
                     warned = False
-                elif self.wake_tv and self._wake_candidate() and time.time() - self.woke_at > 60:
-                    self.woke_at = time.time()
-                    ip, mac = self._wake_candidate()
-                    if wake_tv(ip, mac, self.log):
-                        continue  # on now: scan again at once
-                elif not warned:
-                    what = "the TV '%s'" % self.target if self.target not in ("auto", "") else "a TV"
-                    names = (" Renderers seen: " + ", ".join("%s (%s)" % (d["name"], d["ip"]) for d in devs) + ".") if devs else ""
-                    self.status = "no TV found (still scanning every %.0f s)" % self.rescan
-                    self.log("WARNING: could not find %s on the network.%s Q keeps running without the TV; "
-                             "scanning again every %.0f s. (TV on? Same Wi-Fi as this machine?)" % (what, names, self.rescan))
-                    self.on_state(False, self.status)
-                    warned = True
+                    self._run_pending()
+                else:
+                    cand = self._wake_candidate() if self.wake_tv else None
+                    if cand and self.pending and time.time() - self.woke_at > 60:   # a reply needs the TV: wake it now
+                        self.woke_at = time.time()
+                        if wake_tv(cand[0], cand[1], self.log):
+                            continue  # on now: scan again at once
+                    elif cand and self.standby_ip != cand[0]:
+                        self.standby_ip = cand[0]
+                        self.status = "in standby at %s; woken at the first video" % cand[0]
+                        self.log("tv: %s is in standby; it is woken (power key) when a reply first needs it, which takes "
+                                 "15-25 s on the office set, so that first video starts late" % cand[0])
+                        self.on_state(False, self.status)
+                    elif not cand and not warned:
+                        what = "the TV '%s'" % self.target if self.target not in ("auto", "") else "a TV"
+                        names = (" Renderers seen: " + ", ".join("%s (%s)" % (d["name"], d["ip"]) for d in devs) + ".") if devs else ""
+                        self.status = "no TV found (still scanning every %.0f s)" % self.rescan
+                        self.log("WARNING: could not find %s on the network.%s Q keeps running without the TV; "
+                                 "scanning again every %.0f s. (TV on? Same Wi-Fi as this machine?)" % (what, names, self.rescan))
+                        self.on_state(False, self.status)
+                        warned = True
             self.wake.wait(self.rescan)
             self.wake.clear()
+
+    def _run_pending(self):
+        """The file asked for while the TV was being found/woken: cast it now (unless it is too old to make sense)."""
+        with self.lock:
+            name, self.pending = self.pending, None
+            if name and (self.current != name or time.time() - self.pending_at > self.PENDING_S):
+                name = None
+        if name:
+            threading.Thread(target=self._run, args=("push", name), daemon=True).start()
 
     def _lost(self, err):
         if self.dev is not None:
@@ -820,11 +904,19 @@ class TvCaster(object):
         """Run a parsed TV action in the background. Returns a short line saying what was done (or skipped)."""
         if not action:
             return None
-        if action.get("stop"):
-            if self.dev is None:
-                return "tv: no TV connected (%s)" % self.status
+        self.last_action = time.time()
+        if action.get("off"):
             with self.lock:
-                self.current, self.loop = None, False
+                self.current, self.loop, self.pending = None, False, None
+            if self.dev is None or self.is_off:
+                return "tv: off already (%s)" % self.status
+            threading.Thread(target=self._switch_off, args=("asked by the brain",), daemon=True).start()
+            return "tv: switching the TV off"
+        if action.get("stop"):
+            with self.lock:
+                self.current, self.loop, self.pending = None, False, None
+            if self.dev is None or self.is_off:
+                return "tv: no TV connected (%s)" % self.status
             threading.Thread(target=self._run, args=("stop", None), daemon=True).start()
             return "tv: stop"
         name = os.path.basename(action["file"])
@@ -833,13 +925,21 @@ class TvCaster(object):
         if not os.path.isfile(os.path.join(self.media_dir, name)):
             return "tv: missing %s in %s" % (name, self.media_dir)
         if self.dev is None:
-            self.wake.set()  # a new search (and a wake, if a TV is known) right away rather than at the next rescan
-            return "tv: no TV connected, %s not shown (%s)" % (name, self.status)
+            with self.lock:   # queued: the connector finds (and wakes, if a TV in standby is known) the TV and casts it
+                self.current, self.loop, self.pushed_at = name, action.get("loop", False), time.time()
+                self.pending, self.pending_at = name, time.time()
+            self.wake.set()   # search right away rather than at the next rescan
+            if self.standby_ip and self.wake_tv:
+                return "tv: waking the TV at %s and casting %s (the set takes 15-25 s to come on, so the video starts late)" % (self.standby_ip, name)
+            return "tv: no TV connected yet; %s is cast when one is found (%s)" % (name, self.status)
         with self.lock:
-            if name == self.current and time.time() - self.pushed_at < self.cooldown:
+            if name == self.current and time.time() - self.pushed_at < self.cooldown and not self.is_off:
                 return "tv: %s already on screen" % name        # "hi" twice in a row does not restart the video
             self.current, self.loop, self.pushed_at = name, action.get("loop", False), time.time()
+        cold = self.is_off or not tcp_open(self.dev["ip"], 9197, 0.5)
         threading.Thread(target=self._run, args=("push", name), daemon=True).start()
+        if cold:
+            return "tv: waking the TV and casting %s (the set takes 15-25 s to come on, so the video starts late)" % name
         return "tv: %s%s on %s" % (name, " (loop)" if action.get("loop") else "", self.status)
 
     def _run(self, what, name):
@@ -847,7 +947,16 @@ class TvCaster(object):
             if what == "stop":
                 self._soap("Stop", "<InstanceID>0</InstanceID>")
             else:
+                if not tcp_open(self.dev["ip"], 9197, 0.5):   # the TV went to standby (or Q switched it off): wake it first
+                    if not self.wake_tv:
+                        raise RuntimeError("the TV is off and waking is disabled (--tv-wake off)")
+                    last = load_last() or {}
+                    if not wake_tv(self.dev["ip"], last.get("mac", "") if last.get("ip") == self.dev["ip"] else "", self.log):
+                        raise RuntimeError("the TV did not come on, %s not shown" % name)
+                self.is_off = False
                 self._push(name)
+                self.tv_used = True
+            self.last_action = time.time()
             self.log("    tv: %s %s" % (what, name or ""))
         except Exception as e:
             with self.lock:
@@ -856,6 +965,37 @@ class TvCaster(object):
                 self._lost(e)
             else:
                 self.log("    tv %s failed: %s" % (what, e))
+
+    # ------------------------------------------------------------ switching the TV off when it is not needed
+    def _playing(self):
+        with self.lock:
+            name, loop = self.current, self.loop
+        return bool(name) and (loop or self.state() in ("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK"))
+
+    def _idler(self):
+        """After off_after seconds with no TV action and nothing playing, switch off the TV Q has used."""
+        while not self.closed.wait(self.tick):
+            if self.dev is None or self.is_off or not self.tv_used or time.time() - self.last_action < self.off_after:
+                continue
+            if self._playing():
+                self.last_action = time.time()   # the idle time counts from the end of the video
+                continue
+            self._switch_off("after %.0f s idle" % self.off_after)
+
+    def _switch_off(self, why):
+        if self.dev is None:
+            return "already off"
+        with self.lock:
+            self.current, self.loop, self.pending, self.is_off, self.tv_used = None, False, None, True, False
+        res = tv_off(self.dev["ip"], self.log)
+        if res == "off":
+            self.log("tv: switched the TV off %s" % why)
+        else:
+            self.log("tv: %s %s: %s" % ("TV not switched off" if res != "already off" else "the TV was off already", why, res))
+        self.is_off = res in ("off", "already off")
+        self.status = "%s (%s), %s" % (self.dev["name"], self.dev["ip"], "off" if self.is_off else "still on")
+        self.on_state(True, self.status)
+        return res
 
     def _looper(self):
         """For "loop" actions: start the file again whenever the TV reports it has finished."""
@@ -872,14 +1012,257 @@ class TvCaster(object):
     def close(self):
         self.closed.set()
         self.wake.set()
+        if self.off_after > 0 and self.tv_used and self.dev is not None and not self.is_off:
+            self.log("tv: switching the TV off (exit) ...")
+            self._switch_off("at exit")
         self.srv.shutdown()
         self.srv.server_close()
+
+
+# ================================================================ the TV layer run from the robot
+class RobotTvCaster(object):
+    """Q's TV layer with the ROBOT doing the TV work (live_arabic_web.py --robot IP, --tv-via robot):
+
+    * start(): this file goes to /home/pi/q_tv.py and the media to /home/pi/tv_media/ (only files whose md5 differs),
+      through `run`, a callable over the robot's ssh link (robot_audio.RobotAudio._run: the multiplexed connection the
+      audio uses; a fresh ssh handshake per command would starve the Pi's audio). Nothing is scanned or woken.
+    * a cast runs on the Pi as a transient systemd unit (a plain background process dies with the ssh session):
+          sudo systemd-run --unit=q-tv-cast --uid=pi /bin/sh -c 'exec python3 -u /home/pi/q_tv.py FILE --tv-media
+              /home/pi/tv_media --wait 90 [--tv X] > /home/pi/q_tv.log 2>&1'
+      preceded by `systemctl stop q-tv-cast` (the previous cast). On the Pi, q_tv.py finds the TV, wakes it when it is
+      in standby (its own pairing: ~/.tv-token as "YansheeRobot"), serves the file and exits when the TV has played it.
+      The unit's state and log are polled every few seconds while it runs, so the laptop prints what happened.
+    * stop = `systemctl stop q-tv-cast` + `python3 /home/pi/q_tv.py stop`; off = `python3 /home/pi/q_tv.py off`
+      (power key only if the TV is on). The TV is switched off after off_after s with no action and nothing playing,
+      and in close(); 0 = never.
+    act() returns at once with a note; `run(command, input=None, timeout=25) -> (returncode, stdout, stderr)`."""
+
+    UNIT = "q-tv-cast"
+
+    def __init__(self, run, host="robot", tv="auto", media_dir="tv_media", cooldown=20.0, off_after=90.0, log=print,
+                 on_state=None, user="pi", wake=True, wait_tv=90, poll_s=3.0, tick=5.0, local_script=None):
+        self.run, self.host, self.target = run, host, (tv or "auto").strip()
+        self.media_dir = os.path.abspath(media_dir)
+        self.cooldown, self.off_after, self.log, self.wake_tv = cooldown, off_after, log, wake
+        self.wait_tv, self.poll_s, self.tick = wait_tv, poll_s, tick
+        self.on_state = on_state or (lambda connected, text: None)
+        self.user = user
+        self.home = "/root" if user == "root" else "/home/%s" % user
+        self.script, self.media, self.logfile = self.home + "/q_tv.py", self.home + "/tv_media", self.home + "/q_tv.log"
+        self.local_script = local_script or os.path.abspath(__file__)
+        self.lock, self.closed = threading.Lock(), threading.Event()
+        self.current, self.loop, self.pushed_at, self.last_action = None, False, 0.0, time.time()
+        self.playing, self.tv_used, self.tv_ip, self.gen = False, False, None, 0
+        self.status = "via the robot %s; the TV is woken at the first video" % host
+        self.copied = []
+        if is_ip(self.target):
+            self.tv_ip = self.target
+        else:
+            self.tv_ip = (load_last() or {}).get("ip")   # the laptop's memory of the TV, only to say whether a wake is due
+
+    # ------------------------------------------------------------ the link
+    def _sh(self, cmd, input=None, timeout=25):
+        rc, out, err = self.run(cmd, input, timeout)
+        return rc, (out or b"").decode("utf-8", "ignore"), (err or b"").decode("utf-8", "ignore")
+
+    def _tv_arg(self):
+        return (" --tv " + shlex.quote(self.target)) if self.target not in ("auto", "") else ""
+
+    def cast_cmd(self, name, loop=False):
+        inner = "exec python3 -u %s %s --tv-media %s --wait %d%s%s > %s 2>&1" % (
+            self.script, shlex.quote(name + (" loop" if loop else "")), self.media, self.wait_tv, self._tv_arg(),
+            "" if self.wake_tv else " --no-wake", self.logfile)
+        return ("sudo -n systemctl stop %s 2>/dev/null; sudo -n systemctl reset-failed %s 2>/dev/null; "
+                "sudo -n systemd-run --unit=%s --uid=%s --setenv=HOME=%s /bin/sh -c %s"
+                % (self.UNIT, self.UNIT, self.UNIT, self.user, self.home, shlex.quote(inner)))
+
+    def stop_cmd(self):
+        return "sudo -n systemctl stop %s 2>/dev/null; python3 %s stop --no-wake --wait 15 --tv-media %s%s" % (
+            self.UNIT, self.script, self.media, self._tv_arg())
+
+    def off_cmd(self):
+        return "sudo -n systemctl stop %s 2>/dev/null; python3 %s off%s" % (self.UNIT, self.script, self._tv_arg())
+
+    def poll_cmd(self):
+        return "systemctl is-active %s 2>/dev/null; cat %s 2>/dev/null" % (self.UNIT, self.logfile)
+
+    # ------------------------------------------------------------ start: copy what the robot needs
+    def start(self):
+        """Copy q_tv.py and the media to the robot (only what changed). Raises RuntimeError when the robot cannot be
+        reached, so the caller can fall back to casting from the laptop."""
+        try:
+            self._sync()
+        except Exception as e:
+            raise RuntimeError("cannot prepare the robot %s for the TV: %s" % (self.host, e))
+        if self.off_after > 0:
+            threading.Thread(target=self._idler, daemon=True).start()
+        self.on_state(True, self.status)
+        return self
+
+    def _sync(self):
+        files = [(self.local_script, self.script)]
+        for n in sorted(os.listdir(self.media_dir)):
+            if os.path.splitext(n)[1].lower() in MIME and os.path.isfile(os.path.join(self.media_dir, n)):
+                files.append((os.path.join(self.media_dir, n), self.media + "/" + n))
+        rc, out, err = self._sh("mkdir -p %s %s/.cache/q_tv && md5sum %s %s/* 2>/dev/null; true"
+                                % (self.media, self.home, self.script, self.media))
+        if rc != 0:
+            raise RuntimeError(err.strip()[-200:] or "ssh failed (%d)" % rc)
+        have = {}
+        for line in out.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                have[parts[1].strip()] = parts[0]
+        for local, remote in files:
+            with open(local, "rb") as f:
+                data = f.read()
+            if have.get(remote) == hashlib.md5(data).hexdigest():
+                continue
+            rc, out, err = self._sh("cat > %s" % remote, input=data, timeout=180)
+            if rc != 0:
+                raise RuntimeError("copying %s: %s" % (os.path.basename(local), err.strip()[-200:] or rc))
+            self.copied.append(os.path.basename(local))
+        last = load_last()
+        if last and last.get("ip"):   # the laptop's memory of the TV, so the robot's first cast skips the full scan when the TV is on
+            self._sh("[ -e %s/.cache/q_tv/last_tv.json ] || cat > %s/.cache/q_tv/last_tv.json" % (self.home, self.home),
+                     input=json.dumps(last).encode("utf-8"))
+        self.log("TV layer (robot): %s has q_tv.py and %d media file(s)%s" % (
+            self.host, len(files) - 1, ("; copied " + ", ".join(self.copied)) if self.copied else " (unchanged)"))
+
+    # ------------------------------------------------------------ what the brain calls
+    def act(self, action):
+        """Run a parsed TV action on the robot in the background. Returns a short note saying what happens."""
+        if not action:
+            return None
+        self.last_action = time.time()
+        if action.get("off"):
+            with self.lock:
+                self.current, self.loop, self.playing = None, False, False
+            self.gen += 1
+            threading.Thread(target=self._off, args=("asked by the brain",), daemon=True).start()
+            return "tv (robot): switching the TV off"
+        if action.get("stop"):
+            with self.lock:
+                self.current, self.loop, self.playing = None, False, False
+            self.gen += 1
+            threading.Thread(target=self._stop, daemon=True).start()
+            return "tv (robot): stop"
+        name = os.path.basename(action["file"])
+        if os.path.splitext(name)[1].lower() not in MIME:
+            return "tv (robot): unsupported file type %s" % name
+        if not os.path.isfile(os.path.join(self.media_dir, name)):
+            return "tv (robot): missing %s in %s" % (name, self.media_dir)
+        with self.lock:
+            if name == self.current and time.time() - self.pushed_at < self.cooldown:
+                return "tv (robot): %s already on screen" % name
+            self.current, self.loop, self.pushed_at = name, bool(action.get("loop")), time.time()
+            self.playing, self.tv_used = True, True
+            self.gen += 1
+            gen = self.gen
+        cold = bool(self.tv_ip) and not tcp_open(self.tv_ip, 9197, 0.5)
+        threading.Thread(target=self._cast, args=(name, self.loop, gen), daemon=True).start()
+        if cold:
+            return "tv (robot): waking the TV and casting %s (the set takes 15-25 s to come on, so the video starts late)" % name
+        if not self.tv_ip:
+            return "tv (robot): casting %s (the robot finds the TV and wakes it if it is in standby: the first video can start 15-45 s late)" % name
+        return "tv (robot): casting %s%s" % (name, " (loop)" if action.get("loop") else "")
+
+    def _cast(self, name, loop, gen):
+        try:
+            rc, out, err = self._sh(self.cast_cmd(name, loop), timeout=30)
+            if rc != 0:
+                raise RuntimeError(err.strip()[-200:] or out.strip()[-200:] or "exit %d" % rc)
+        except Exception as e:
+            self.log("    tv (robot): cast of %s failed: %s" % (name, e))
+            with self.lock:
+                self.playing, self.current = False, None
+            self.on_state(False, "via the robot %s: cast failed (%s)" % (self.host, e))
+            return
+        self.on_state(True, "via the robot %s: %s" % (self.host, name))
+        self._watch(name, gen)
+
+    def _watch(self, name, gen):
+        """Follow the cast unit on the robot: print its log lines as they appear, note when it has finished."""
+        seen, wait, ended = 0, self.poll_s, False
+        while not self.closed.wait(wait) and gen == self.gen:
+            try:
+                rc, out, err = self._sh(self.poll_cmd(), timeout=20)
+            except Exception as e:
+                self.log("    tv (robot): lost sight of the cast (%s)" % e)
+                break
+            lines = out.splitlines()
+            state = lines[0].strip() if lines else "unknown"
+            for line in lines[1 + seen:]:
+                line = line.strip()
+                if line:
+                    self.log("    tv (robot): " + line)
+                    m = re.search(r"TV connected: .* at (\d+\.\d+\.\d+\.\d+)", line)
+                    if m:
+                        self.tv_ip = m.group(1)
+            seen = max(seen, len(lines) - 1)
+            if state not in ("active", "activating", "reloading"):
+                ended = state
+                break
+            wait = min(10.0, wait * 1.5)
+        if gen == self.gen:
+            with self.lock:
+                self.playing = False
+            self.last_action = time.time()   # the idle time counts from the end of the video
+            if ended == "failed":
+                self.log("    tv (robot): the cast of %s failed on the robot (see the lines above; /home/pi/q_tv.log)" % name)
+                self.on_state(False, "via the robot %s: %s failed" % (self.host, name))
+            elif ended:
+                self.on_state(True, "via the robot %s: %s done" % (self.host, name))
+
+    def _stop(self):
+        try:
+            rc, out, err = self._sh(self.stop_cmd(), timeout=40)
+            self.log("    tv (robot): stop%s" % ((" (" + out.strip().splitlines()[-1] + ")") if out.strip() else ""))
+        except Exception as e:
+            self.log("    tv (robot): stop failed: %s" % e)
+
+    def _off(self, why):
+        with self.lock:
+            self.current, self.loop, self.playing, self.tv_used = None, False, False, False
+        try:
+            rc, out, err = self._sh(self.off_cmd(), timeout=60)
+            res = (out.strip().splitlines() or [""])[-1]
+        except Exception as e:
+            self.log("    tv (robot): switching the TV off failed: %s" % e)
+            return "failed"
+        if "already off" in res:
+            self.log("    tv (robot): the TV was off already (%s)" % why)
+        elif res.startswith("TV ") and res.endswith(" is off"):
+            self.log("    tv (robot): switched off %s" % why)
+        else:
+            self.log("    tv (robot): TV not switched off %s: %s" % (why, res or err.strip()[-200:] or "no answer"))
+        self.status = "via the robot %s: TV off (%s)" % (self.host, why)
+        self.on_state(True, self.status)
+        return res
+
+    def _idler(self):
+        while not self.closed.wait(self.tick):
+            with self.lock:
+                due = self.tv_used and not self.playing and time.time() - self.last_action >= self.off_after
+            if due:
+                self._off("after %.0f s idle" % self.off_after)
+
+    def close(self):
+        self.closed.set()
+        self.gen += 1
+        if self.tv_used and self.off_after > 0:
+            self.log("tv (robot): switching the TV off (exit) ...")
+            self._off("at exit")
+        elif self.playing:                       # --tv-off-after 0: the TV stays as it is, but the cast must not outlive Q
+            self._stop()
 
 
 def main():
     import argparse
     ap = argparse.ArgumentParser(description="Find TVs on the network, or cast one TV action the way Q does.")
-    ap.add_argument("action", nargs="?", help="a file (path, or name inside --tv-media), optionally with 'loop' in quotes, or 'stop'")
+    ap.add_argument("action", nargs="?", help="a file (path, or name inside --tv-media), optionally with 'loop' in quotes, 'stop', or 'off' "
+                    "(switch the TV off, only if it is on)")
+    ap.add_argument("--wait", type=float, default=40, help="seconds to wait for the TV to be found (and woken) before giving up (default 40)")
     ap.add_argument("--scan", action="store_true", help="only list the TVs (DLNA renderers) on the network")
     ap.add_argument("--pair", action="store_true", help="pair this machine with the TV (--tv IP, or the last TV used; the TV on, approve "
                     "the prompt on its screen): afterwards Q wakes it from standby")
@@ -911,25 +1294,42 @@ def main():
             print("  %-28s %-15s %s %s   %s" % (d["name"], d["ip"], d["maker"], d["model"], d["control"]))
         return
     act = parse_action(a.action)
+    last = load_last() or {}
+    known_ip = a.tv if is_ip(a.tv) else last.get("ip")   # the TV this machine knows, for the actions that must not wake it
+    if act and act.get("off"):                   # off: the power key only if the TV is on (its player answers); never a scan or a wake
+        if not known_ip:
+            print("no TV known: nothing switched off (give --tv IP, or cast once so the TV is remembered)")
+            return
+        res = tv_off(known_ip, print)
+        print("TV %s is %s" % (known_ip, {"off": "off", "already off": "already off", "still on": "still on"}.get(res, "not switched off (%s)" % res)))
+        return
+    if act and act.get("stop") and known_ip and not tcp_open(known_ip, 9197, 1.0):
+        print("TV %s is off; nothing to stop" % known_ip)
+        return
     media = a.tv_media
     if act and act.get("file"):
         if os.path.dirname(act["file"]) and not media:
             media = os.path.dirname(os.path.abspath(act["file"]))
         act["file"] = os.path.basename(act["file"])
     media = media or os.path.join(os.path.dirname(os.path.abspath(__file__)), "tv_media")
-    c = TvCaster(a.tv, media, port=a.port, cooldown=0, rescan=1e9, wake=not a.no_wake).start()
-    if not c.found.wait(40):
-        print("no TV found")
-        return c.close()
-    print(c.act(act))
-    if act and act.get("file"):                  # keep serving until the TV has played it (or Ctrl-C)
+    is_file = bool(act and act.get("file"))
+    c = TvCaster(a.tv, media, port=a.port, cooldown=0, rescan=5, wake=not a.no_wake and is_file, off_after=0).start()
+    if is_file:                                  # queued: the TV is found (and woken, if it is in standby) and the file cast as soon as it is on
+        print(c.act(act))
+    if not c.found.wait(a.wait):
+        print("no TV found in %.0f s" % a.wait)
+        c.close()
+        sys.exit(1)
+    if not is_file:
+        print(c.act(act))
+    if is_file:                                  # keep serving until the TV has played it (or Ctrl-C / systemctl stop)
         try:
             t0, began = time.time(), False
             while True:
                 time.sleep(3)
                 st = c.state()
                 began = began or st in ("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK")
-                if (began and st in ("STOPPED", "NO_MEDIA_PRESENT") and not act["loop"]) or (not began and time.time() - t0 > 30):
+                if (began and st in ("STOPPED", "NO_MEDIA_PRESENT") and not act["loop"]) or (not began and time.time() - t0 > 45):
                     print("TV state %s; done" % st)
                     break
         except KeyboardInterrupt:
