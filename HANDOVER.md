@@ -159,6 +159,8 @@ sound comes 1.5 to 2.5 s after the text reply.
 - **The wake word, since 1 Dec 2026:** a sentence that matches a row of the brain is answered without "يا كيو"; only
   unknown sentences need the wake word or the 15 s follow-up window (`--strict-wake` for the plain rule, `--no-wake`
   to answer everything). Watch the "not for Q" lines for unexpected spellings of "يا كيو".
+- **The TV is woken from standby** by the TV layer the way the robot's caster does it (Samsung power key over the
+  remote-control API; pair once with `python3 q_tv.py --pair`, approve on the TV). `--tv-wake off` disables it.
 - **Replies are cleaned before the voice says them** (`q_yanshee.for_speech`): `! ? ؟` become full stops, markdown
   goes; the voices made noises of them. Write the brain file naturally; the page shows the written text.
 - **`q_yanshee.py` on the robot** still calls the chatbot endpoint `sync_do_voice_asr`; it should use the dictation

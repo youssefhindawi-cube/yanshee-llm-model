@@ -1,0 +1,80 @@
+"""Q's TV layer, the wake-from-standby part, without a TV: the WebSocket frames, the Wake-on-LAN packet, the pairing
+token files, which TV the caster would wake. Run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests/test_tv_wake.py -q"""
+import json
+import os
+import socket
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import q_tv  # noqa: E402
+
+
+def test_websocket_frames_round_trip():
+    f = q_tv._ws_frame(b'{"a":1}')
+    assert f[0] == 0x81 and f[1] == 0x80 | 7 and len(f) == 2 + 4 + 7  # text, masked, 7 bytes
+    mask = f[2:6]
+    assert bytes(f[6 + i] ^ mask[i % 4] for i in range(7)) == b'{"a":1}'
+    assert q_tv._ws_frame(b"", 0xA)[0] == 0x8A  # a pong
+    frames, rest = q_tv._ws_frames(b"\x89\x02hi" + b"\x81\x03abc" + b"\x81\x05ab")
+    assert frames == [(9, b"hi"), (1, b"abc")] and rest == b"\x81\x05ab"  # ping, text, an incomplete frame kept
+
+
+def test_wake_on_lan_packet(monkeypatch):
+    sent = []
+
+    class Sock:
+        def __init__(self, *a):
+            pass
+
+        def setsockopt(self, *a):
+            pass
+
+        def sendto(self, data, dest):
+            sent.append((data, dest))
+
+        def close(self):
+            pass
+    monkeypatch.setattr(q_tv.socket, "socket", Sock)
+    assert q_tv.send_wol("20:15:DE:2c:84:86") is True
+    data, dest = sent[0]
+    assert data == b"\xff" * 6 + bytes.fromhex("2015de2c8486") * 16 and dest[1] in (9, 7)
+    assert q_tv.send_wol("not a mac") is False and len(sent) == 4
+
+
+def test_tokens_and_wake_candidate(tmp_path, monkeypatch):
+    monkeypatch.setattr(q_tv, "TOKEN_DIR", str(tmp_path / "tok"))
+    monkeypatch.setattr(q_tv, "CACHE", str(tmp_path / "last_tv.json"))
+    monkeypatch.setattr(q_tv.os.path, "expanduser", lambda p: str(tmp_path) if p == "~" else p)
+    assert q_tv.read_token("192.168.89.9") == ""
+    path = q_tv.save_token("192.168.89.9", "abc123")
+    assert path.endswith("192.168.89.9.token") and q_tv.read_token("192.168.89.9") == "abc123"
+    c = q_tv.TvCaster.__new__(q_tv.TvCaster)
+    c.target = "auto"
+    assert c._wake_candidate() is None  # nothing remembered yet
+    q_tv.save_last({"ip": "192.168.89.9", "name": "[TV] Samsung", "control": "http://192.168.89.9:9197/upnp/control/AVTransport1"})
+    last = json.load(open(str(tmp_path / "last_tv.json")))
+    assert "mac" in last  # the MAC is looked up (empty on a machine that never spoke to that IP)
+    assert c._wake_candidate()[0] == "192.168.89.9"
+    c.target = "192.168.1.6"
+    assert c._wake_candidate() == ("192.168.1.6", "")
+    c.target = "LG"
+    assert c._wake_candidate() is None
+
+
+def test_wake_tv_gives_up_quietly_when_the_set_is_off(monkeypatch):
+    monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: False)
+    monkeypatch.setattr(q_tv, "samsung_api", lambda ip, timeout=3: None)
+    logs = []
+    assert q_tv.wake_tv("192.0.2.1", "", logs.append, wait_s=0.0) is False and logs == []
+    # standby API up, not paired: only Wake-on-LAN, with a hint about pairing
+    monkeypatch.setattr(q_tv, "samsung_api", lambda ip, timeout=3: {"device": {"modelName": "X"}})
+    monkeypatch.setattr(q_tv, "send_wol", lambda mac: True)
+    assert q_tv.wake_tv("192.0.2.1", "20:15:de:2c:84:86", logs.append, wait_s=0.0) is False
+    assert any("not paired" in m for m in logs) and any("Wake-on-LAN" in m for m in logs)
+    # paired: the power key is sent and the set comes up
+    monkeypatch.setattr(q_tv, "read_token", lambda ip: "tok")
+    keys = []
+    monkeypatch.setattr(q_tv, "samsung_power_key", lambda ip, token, name=q_tv.WAKE_NAME, hold=12: keys.append(ip) or True)
+    monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: bool(keys))
+    assert q_tv.wake_tv("192.0.2.1", "", logs.append, wait_s=1.0) is True and keys == ["192.0.2.1"]

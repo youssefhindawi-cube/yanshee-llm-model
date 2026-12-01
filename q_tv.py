@@ -11,6 +11,10 @@ Boot (TvCaster.start, in a background thread, so speech recognition and the voic
      then read each device's description and keep those with an AVTransport service (= something that can play a URL);
   3. no TV: print a WARNING once and keep scanning every --tv-rescan seconds; Q keeps running without the TV.
      A TV that stops answering is dropped and searched for again.
+  4. a TV in network standby is woken: Samsung TVs keep their remote-control API (ports 8001/8002) up in standby,
+     so the last TV used is sent the POWER key over that API (the method the robot's caster yanshee_sim/tv_cast
+     uses; it needs one pairing, `python3 q_tv.py --pair`, approved on the TV's screen, the token kept in
+     ~/.cache/q_tv/), and a Wake-on-LAN packet to its MAC as a fallback (ignored by most Samsung sets).
 
 Casting is the method proven in yanshee_sim/tv_cast (rcast.py, tvcast): this machine serves the file over HTTP and
 tells the TV's renderer to play that URL (UPnP SetAVTransportURI + Play). Standard library only, Python 3.5-compatible,
@@ -38,6 +42,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -223,6 +228,268 @@ def discover(log=None, hosts_limit=1022):
     return out
 
 
+
+# ------------------------------------------------------------------ waking a Samsung TV from standby
+# Ported from yanshee_sim/tv_cast/robot/rcast.py (the robot's caster), where it was proven on the office TV on
+# 10 Nov 2026: Wake-on-LAN does nothing on these sets, the remote-control API's KEY_POWER does. Python 3.5, stdlib.
+WAKE_NAME = "YansheeQ"  # this client's name on the TV's "allowed devices" list
+TOKEN_DIR = os.path.join(os.path.expanduser("~"), ".cache", "q_tv")
+WAKE_WAIT_S = 25.0  # how long to wait for the video player (port 9197) after the power key
+
+
+def tcp_open(ip, port, timeout=0.8):
+    s = socket.socket()
+    s.settimeout(timeout)
+    try:
+        return s.connect_ex((ip, port)) == 0
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+
+def samsung_api(ip, timeout=3):
+    """The TV's remote-control API description (port 8001), answered even in network standby, or None."""
+    try:
+        with urllib.request.urlopen("http://%s:8001/api/v2/" % ip, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))
+    except Exception:
+        return None
+
+
+def mac_of(ip):
+    """The MAC the laptop's neighbour table has for ip (after a connection it is there), or ''."""
+    try:
+        out = subprocess.run(["ip", "neigh", "show", ip], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+        return ""
+    m = re.search(r"lladdr ([0-9a-f:]{17})", out)
+    return m.group(1) if m else ""
+
+
+def send_wol(mac):
+    """A Wake-on-LAN magic packet to the MAC, broadcast on ports 9 and 7."""
+    mac = re.sub(r"[^0-9a-fA-F]", "", mac or "")
+    if len(mac) != 12:
+        return False
+    packet = b"\xff" * 6 + bytes.fromhex(mac) * 16
+    sent = False
+    for dest in ("255.255.255.255", "<broadcast>"):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            s.sendto(packet, (dest, 9))
+            s.sendto(packet, (dest, 7))
+            s.close()
+            sent = True
+        except Exception:
+            pass
+    return sent
+
+
+def token_path(ip):
+    return os.path.join(TOKEN_DIR, "%s.token" % ip)
+
+
+def read_token(ip):
+    """The pairing token for this TV: ~/.cache/q_tv/<ip>.token, else ~/.tv-token (the robot caster's file)."""
+    for p in (token_path(ip), os.path.join(os.path.expanduser("~"), ".tv-token")):
+        try:
+            if os.path.isfile(p):
+                t = open(p).read().strip()
+                if t:
+                    return t
+        except Exception:
+            pass
+    return ""
+
+
+def save_token(ip, token):
+    os.makedirs(TOKEN_DIR, exist_ok=True)
+    with open(token_path(ip), "w") as f:
+        f.write(token + "\n")
+    return token_path(ip)
+
+
+def _ws_frame(payload, opcode=0x1):
+    """A masked client frame (RFC 6455): text by default, a control frame with another opcode."""
+    hdr = bytearray([0x80 | opcode])
+    n = len(payload)
+    mask = os.urandom(4)
+    if n < 126:
+        hdr.append(0x80 | n)
+    elif n < 65536:
+        hdr.append(0x80 | 126)
+        hdr += struct.pack(">H", n)
+    else:
+        hdr.append(0x80 | 127)
+        hdr += struct.pack(">Q", n)
+    hdr += mask
+    return bytes(hdr) + bytes(payload[i] ^ mask[i % 4] for i in range(n))
+
+
+def _ws_connect(ip, token, name, timeout=8):
+    """Open the Samsung remote-control WebSocket (TLS, port 8002). Returns the socket after the HTTP 101."""
+    import ssl as _ssl
+    import base64 as _b64
+    raw = socket.create_connection((ip, 8002), timeout=timeout)
+    ctx = _ssl.SSLContext(_ssl.PROTOCOL_SSLv23)
+    ctx.check_hostname = False
+    ctx.verify_mode = _ssl.CERT_NONE
+    sock = ctx.wrap_socket(raw, server_hostname=ip)
+    path = "/api/v2/channels/samsung.remote.control?name=%s" % _b64.b64encode(name.encode()).decode()
+    if token:
+        path += "&token=%s" % token
+    key = _b64.b64encode(os.urandom(16)).decode()
+    sock.sendall((("GET %s HTTP/1.1\r\nHost: %s:8002\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                   "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n") % (path, ip, key)).encode())
+    sock.settimeout(timeout)
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(1024)
+        if not chunk:
+            raise IOError("ws: no handshake response")
+        data += chunk
+    if b"101" not in data.split(b"\r\n", 1)[0]:
+        raise IOError("ws: upgrade refused")
+    sock._ws_buf = data.split(b"\r\n\r\n", 1)[1]
+    return sock
+
+
+def _ws_frames(buf):
+    """Split complete server frames off buf: -> ([(opcode, payload), ...], rest)."""
+    out = []
+    while len(buf) >= 2:
+        op = buf[0] & 0x0f
+        ln = buf[1] & 0x7f
+        hl = 2
+        if ln == 126:
+            if len(buf) < 4:
+                break
+            ln = struct.unpack(">H", buf[2:4])[0]
+            hl = 4
+        elif ln == 127:
+            if len(buf) < 10:
+                break
+            ln = struct.unpack(">Q", buf[2:10])[0]
+            hl = 10
+        if len(buf) < hl + ln:
+            break
+        out.append((op, buf[hl:hl + ln]))
+        buf = buf[hl + ln:]
+    return out, buf
+
+
+def _ws_wait_connect(sock, timeout=12):
+    """Wait for the TV's ms.channel.connect event; returns the token it hands back ('' if none)."""
+    end = time.time() + timeout
+    buf = getattr(sock, "_ws_buf", b"")
+    while time.time() < end:
+        sock.settimeout(max(0.5, end - time.time()))
+        try:
+            d = sock.recv(2048)
+        except socket.timeout:
+            continue
+        if not d:
+            raise IOError("closed")
+        buf += d
+        frames, buf = _ws_frames(buf)
+        for op, payload in frames:
+            if op == 0x9:
+                sock.sendall(_ws_frame(payload, 0xA))
+            elif op == 0x1:
+                try:
+                    msg = json.loads(payload.decode("utf-8", "ignore"))
+                except Exception:
+                    continue
+                if msg.get("event") == "ms.channel.connect":
+                    return (msg.get("data") or {}).get("token") or ""
+                if msg.get("event") == "ms.channel.unauthorized":
+                    raise IOError("unauthorized (pair again: python3 q_tv.py --pair)")
+    raise IOError("no connect event")
+
+
+def samsung_power_key(ip, token, name=WAKE_NAME, hold=12):
+    """KEY_POWER over the remote-control WebSocket, the session held (pongs answered) until the TV's player comes up.
+    Returns True when the key was sent."""
+    key = (b'{"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"KEY_POWER","Option":"false",'
+           b'"TypeOfRemote":"SendRemoteKey"}}')
+    try:
+        sock = _ws_connect(ip, token, name, timeout=8)
+    except Exception:
+        return False
+    sent, buf, end = False, getattr(sock, "_ws_buf", b""), time.time() + hold
+    try:
+        while time.time() < end:
+            sock.settimeout(1.5)
+            try:
+                buf += sock.recv(2048)
+            except socket.timeout:
+                pass
+            frames, buf = _ws_frames(buf)
+            for op, payload in frames:
+                if op == 0x9:
+                    sock.sendall(_ws_frame(payload, 0xA))
+                elif op == 0x1 and not sent:
+                    sock.sendall(_ws_frame(key))
+                    sent = True
+            if not sent and time.time() > end - hold + 3:
+                sock.sendall(_ws_frame(key))
+                sent = True
+            if tcp_open(ip, 9197):
+                break
+        return sent
+    except Exception:
+        return sent
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def samsung_pair(ip, name=WAKE_NAME, timeout=60):
+    """Pair this machine with the TV (the TV on, the prompt on its screen approved); returns the token or ''."""
+    try:
+        sock = _ws_connect(ip, "", name, timeout=10)
+        token = _ws_wait_connect(sock, timeout=timeout)
+        sock.close()
+        return token
+    except Exception:
+        return ""
+
+
+def wake_tv(ip, mac="", log=None, wait_s=WAKE_WAIT_S):
+    """Wake the TV at ip if it is in standby: the power key when paired, Wake-on-LAN when a MAC is known. Returns
+    True when its video player (port 9197) answers, False otherwise (off at the wall, no pairing, other network)."""
+    log = log or (lambda m: None)
+    if tcp_open(ip, 9197):
+        return True
+    token = read_token(ip)
+    api = samsung_api(ip)
+    if api is None and not mac:
+        return False  # not even the standby API: the set is off, or elsewhere
+    how = []
+    if token and api is not None:
+        how.append("power key")
+        samsung_power_key(ip, token)
+    elif api is not None:
+        log("tv: %s is in standby but this machine is not paired with it (python3 q_tv.py --pair), so only Wake-on-LAN is tried" % ip)
+    if mac:
+        how.append("Wake-on-LAN")
+        send_wol(mac)
+    if not how:
+        return False
+    log("tv: %s is in standby; waking it (%s) ..." % (ip, " + ".join(how)))
+    end = time.time() + wait_s
+    while time.time() < end:
+        if tcp_open(ip, 9197):
+            log("tv: %s is on" % ip)
+            return True
+        time.sleep(2)
+    return False
+
+
 def load_last():
     try:
         with open(CACHE) as f:
@@ -233,6 +500,8 @@ def load_last():
 
 def save_last(dev):
     try:
+        dev = dict(dev)
+        dev["mac"] = mac_of(dev.get("ip", "")) or (load_last() or {}).get("mac", "")
         os.makedirs(os.path.dirname(CACHE), exist_ok=True)
         with open(CACHE, "w") as f:
             json.dump(dev, f, indent=1)
@@ -320,8 +589,10 @@ class TvCaster(object):
     act() returns at once, and without a TV it only says so."""
 
     def __init__(self, tv="auto", media_dir="tv_media", port=DEFAULT_PORT, cooldown=20.0, rescan=30.0, log=print,
-                 on_state=None):
+                 on_state=None, wake=True):
         self.target = (tv or "auto").strip()
+        self.wake_tv = wake  # wake a TV in standby (the last one used, or --tv IP) before giving up on a scan
+        self.woke_at = 0.0
         self.media_dir = os.path.abspath(media_dir)
         self.port, self.cooldown, self.rescan, self.log = port, cooldown, rescan, log
         self.on_state = on_state or (lambda connected, text: None)
@@ -370,6 +641,26 @@ class TvCaster(object):
             return None, devs
         return self._pick(devs), devs
 
+    def _wake_candidate(self):
+        """(ip, mac) of the TV worth waking: the --tv IP, or the TV used last time (if it fits --tv); else None."""
+        last = load_last() or {}
+        if is_ip(self.target):
+            return self.target, (last.get("mac", "") if last.get("ip") == self.target else "")
+        if last.get("ip") and (self.target in ("auto", "") or self.target.lower() in last.get("name", "").lower()):
+            return last["ip"], last.get("mac", "")
+        return None
+
+    def pair(self, ip=None):
+        """Pair with the TV (it must be on; approve the prompt on its screen); the token is kept for the wake."""
+        cand = (ip, "") if ip else self._wake_candidate()
+        if not cand:
+            return "tv: no TV to pair with (give --tv IP, or connect once first)"
+        ip = cand[0]
+        token = samsung_pair(ip)
+        if not token:
+            return "tv: pairing with %s failed (TV on? approve '%s' on its screen within a minute)" % (ip, WAKE_NAME)
+        return "tv: paired with %s; token saved in %s (Q can now wake it from standby)" % (ip, save_token(ip, token))
+
     def _connector(self):
         warned = False
         while not self.closed.is_set():
@@ -388,6 +679,11 @@ class TvCaster(object):
                     self.on_state(True, self.status)
                     self.found.set()
                     warned = False
+                elif self.wake_tv and self._wake_candidate() and time.time() - self.woke_at > 60:
+                    self.woke_at = time.time()
+                    ip, mac = self._wake_candidate()
+                    if wake_tv(ip, mac, self.log):
+                        continue  # on now: scan again at once
                 elif not warned:
                     what = "the TV '%s'" % self.target if self.target not in ("auto", "") else "a TV"
                     names = (" Renderers seen: " + ", ".join("%s (%s)" % (d["name"], d["ip"]) for d in devs) + ".") if devs else ""
@@ -478,6 +774,7 @@ class TvCaster(object):
         if not os.path.isfile(os.path.join(self.media_dir, name)):
             return "tv: missing %s in %s" % (name, self.media_dir)
         if self.dev is None:
+            self.wake.set()  # a new search (and a wake, if a TV is known) right away rather than at the next rescan
             return "tv: no TV connected, %s not shown (%s)" % (name, self.status)
         with self.lock:
             if name == self.current and time.time() - self.pushed_at < self.cooldown:
@@ -525,10 +822,28 @@ def main():
     ap = argparse.ArgumentParser(description="Find TVs on the network, or cast one TV action the way Q does.")
     ap.add_argument("action", nargs="?", help="a file (path, or name inside --tv-media), optionally with 'loop' in quotes, or 'stop'")
     ap.add_argument("--scan", action="store_true", help="only list the TVs (DLNA renderers) on the network")
+    ap.add_argument("--pair", action="store_true", help="pair this machine with the TV (--tv IP, or the last TV used; the TV on, approve "
+                    "the prompt on its screen): afterwards Q wakes it from standby")
+    ap.add_argument("--wake", action="store_true", help="only wake the TV (--tv IP, or the last TV used) and report")
+    ap.add_argument("--no-wake", action="store_true", help="never try to wake a TV in standby")
     ap.add_argument("--tv", default="auto", help="auto (default), an IP, or part of the TV's name")
     ap.add_argument("--tv-media", default=None, help="folder with the media (default: the file's own folder, else ./tv_media)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     a = ap.parse_args()
+    if a.pair or a.wake:
+        last = load_last() or {}
+        ip = a.tv if is_ip(a.tv) else last.get("ip")
+        if not ip:
+            print("no TV known yet: give --tv IP, or run once with the TV on so it is remembered")
+            return
+        if a.pair:
+            token = samsung_pair(ip)
+            print("paired with %s; token saved in %s" % (ip, save_token(ip, token)) if token else
+                  "pairing with %s failed: TV on? approve '%s' on its screen within a minute" % (ip, WAKE_NAME))
+        else:
+            ok = wake_tv(ip, last.get("mac", "") if last.get("ip") == ip else "", print)
+            print("TV %s is %s" % (ip, "on" if ok else "not answering (off at the wall, not paired, or another network)"))
+        return
     if a.scan or not a.action:
         t = time.time()
         devs = discover(print)
@@ -543,7 +858,7 @@ def main():
             media = os.path.dirname(os.path.abspath(act["file"]))
         act["file"] = os.path.basename(act["file"])
     media = media or os.path.join(os.path.dirname(os.path.abspath(__file__)), "tv_media")
-    c = TvCaster(a.tv, media, port=a.port, cooldown=0, rescan=1e9).start()
+    c = TvCaster(a.tv, media, port=a.port, cooldown=0, rescan=1e9, wake=not a.no_wake).start()
     if not c.found.wait(40):
         print("no TV found")
         return c.close()

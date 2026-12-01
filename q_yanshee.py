@@ -700,6 +700,7 @@ def main():
     ap.add_argument("--tv-rescan", type=float, default=30, help="seconds between searches while no TV is found (default %(default)s)")
     ap.add_argument("--tv-media", default=None, help="folder with the TV files (default: tv_media/ next to the --md file)")
     ap.add_argument("--tv-port", type=int, default=8809, help="port this machine serves the TV files on (default %(default)s)")
+    ap.add_argument("--tv-wake", default="on", choices=["on", "off"], help="wake the last TV used from standby (default on)")
     a = ap.parse_args()
 
     if not os.path.exists(a.md):
@@ -736,7 +737,7 @@ def main():
         from q_tv import TvCaster, parse_action
         try:
             tv = TvCaster(a.tv, a.tv_media or os.path.join(os.path.dirname(os.path.abspath(a.md)), "tv_media"),
-                          port=a.tv_port, rescan=a.tv_rescan).start()
+                          port=a.tv_port, rescan=a.tv_rescan, wake=a.tv_wake == "on").start()
             print("TV layer: looking for %s on the network (in the background)" % ("a TV" if a.tv == "auto" else a.tv))
         except OSError as e:
             print("WARNING: TV layer off, cannot serve files on port %d: %s. Q keeps running without the TV." % (a.tv_port, e))

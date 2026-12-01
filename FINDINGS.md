@@ -538,6 +538,15 @@ tuning it on 50 paraphrases and 60 chatter sentences:
   `--selftest` 26/26; both also pass with `--internal`, where the Part 2 rows match as before (one improvement: "tell me
   about the leadership" now reaches its internal row).
 
+## 10i. Q wakes the TV from standby (2026-12-01)
+
+The robot's caster in yanshee_sim/tv_cast (10 Nov) learnt that the office Samsung ignores Wake-on-LAN but comes out
+of network standby on KEY_POWER sent over its remote-control WebSocket (port 8002, TLS, a pairing token). Q's TV layer
+now does the same: `wake_tv()` in q_tv.py, called when a scan finds no TV but the last TV used (or `--tv IP`) still
+answers on port 8001, and again when a reply needs the TV; `python3 q_tv.py --pair` saves the token
+(`~/.cache/q_tv/<ip>.token`; the robot's `~/.tv-token` is honoured). Not yet exercised on the office TV from the
+laptop: it was off the network on 1 Dec. Tests: tests/test_tv_wake.py (frames, packet, tokens, the decision).
+
 ## 11. Open items / suggested next steps
 
 1. Done 2026-11-03: Cohere + Sygma is `--model cohere` in `live_arabic_web.py` (Whisper stays the default, Munsit
