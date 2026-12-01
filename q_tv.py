@@ -232,12 +232,16 @@ def discover(log=None, hosts_limit=1022):
 # ------------------------------------------------------------------ waking a Samsung TV from standby
 # Ported from yanshee_sim/tv_cast/robot/rcast.py (the robot's caster), where it was proven on the office TV on
 # 10 Nov 2026: Wake-on-LAN does nothing on these sets, the remote-control API's KEY_POWER does. Python 3.5, stdlib.
-WAKE_NAME = "ClaudeRemote"  # the client name this laptop is already paired with (tv_cast/laptop/tv-open); a token belongs to a name
+# A pairing token is valid only together with the client name it was issued to. Three pairings exist already:
+# this laptop's tv_cast/laptop/tv-open as "ClaudeRemote" (~/.config/tv-open/<ip>.token, 9 Nov 2026), the robot's
+# caster yanshee_sim/tv_cast/robot/rcast.py as "YansheeRobot" (~/.tv-token on the Pi), and Q's own (--pair) as
+# WAKE_NAME. Each token file is read with its own name, so q_tv.py wakes the TV from the laptop or from the robot.
+WAKE_NAME = "YansheeQ"
 TOKEN_DIR = os.path.join(os.path.expanduser("~"), ".cache", "q_tv")
-TOKEN_FILES = (  # where a pairing token may already be: Q's own, tv-open's (the laptop, 9 Nov 2026), the robot caster's
-    lambda ip: os.path.join(TOKEN_DIR, "%s.token" % ip),
-    lambda ip: os.path.join(os.path.expanduser("~"), ".config", "tv-open", "%s.token" % ip),
-    lambda ip: os.path.join(os.path.expanduser("~"), ".tv-token"))
+TOKEN_SOURCES = (  # (file for the TV's ip, client name) in the order tried
+    (lambda ip: os.path.join(TOKEN_DIR, "%s.token" % ip), WAKE_NAME),
+    (lambda ip: os.path.join(os.path.expanduser("~"), ".config", "tv-open", "%s.token" % ip), "ClaudeRemote"),
+    (lambda ip: os.path.join(os.path.expanduser("~"), ".tv-token"), "YansheeRobot"))
 WAKE_WAIT_S = 25.0  # how long to wait for the video player (port 9197) after the power key
 
 
@@ -259,6 +263,21 @@ def samsung_api(ip, timeout=3):
             return json.loads(r.read().decode("utf-8", "ignore"))
     except Exception:
         return None
+
+
+def standby_tvs(hosts, workers=64):
+    """Samsung TVs on these hosts that answer their remote-control API (port 8001): [(ip, name, power, mac)].
+    A TV in network standby is found this way when the renderer scan sees nothing."""
+    def probe(h):
+        if not tcp_open(h, 8001, 0.5):
+            return None
+        d = (samsung_api(h) or {}).get("device") or {}
+        if not d:
+            return None
+        return (h, html.unescape(d.get("name") or d.get("modelName") or "Samsung TV"), d.get("PowerState", "?"),
+                (d.get("wifiMac") or "").lower())
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return [t for t in ex.map(probe, [str(h) for h in hosts]) if t]
 
 
 def mac_of(ip):
@@ -296,17 +315,33 @@ def token_path(ip):
 
 
 def read_token(ip):
-    """The pairing token for this TV: ~/.cache/q_tv/<ip>.token, else ~/.config/tv-open/<ip>.token (the laptop's
-    tv-open pairing, same client name), else ~/.tv-token (the robot caster's file)."""
-    for p in [f(ip) for f in TOKEN_FILES]:
+    """The first pairing token for this TV (see read_tokens), or ''."""
+    toks = read_tokens(ip)
+    return toks[0][0] if toks else ""
+
+
+def read_tokens(ip):
+    """Every candidate (token, client name) for the TV at ip: Q's own file, the laptop's tv-open pairing
+    ("ClaudeRemote"), the robot caster's ~/.tv-token ("YansheeRobot"); the ones filed under this address first, then
+    the same folders' tokens filed under other addresses, because a TV whose DHCP address changed keeps its pairing
+    (the TV itself rejects a token that is not its own)."""
+    out, seen = [], set()
+    paths = [(f(ip), name) for f, name in TOKEN_SOURCES]
+    for d, name in ((TOKEN_DIR, WAKE_NAME), (os.path.join(os.path.expanduser("~"), ".config", "tv-open"), "ClaudeRemote")):
+        try:
+            paths += [(os.path.join(d, n), name) for n in sorted(os.listdir(d)) if n.endswith(".token")]
+        except Exception:
+            pass
+    for p, name in paths:
         try:
             if os.path.isfile(p):
                 t = open(p).read().strip()
-                if t:
-                    return t
+                if t and (t, name) not in seen:
+                    seen.add((t, name))
+                    out.append((t, name))
         except Exception:
             pass
-    return ""
+    return out
 
 
 def save_token(ip, token):
@@ -465,33 +500,42 @@ def samsung_pair(ip, name=WAKE_NAME, timeout=60):
 
 
 def wake_tv(ip, mac="", log=None, wait_s=WAKE_WAIT_S):
-    """Wake the TV at ip if it is in standby: the power key when paired, Wake-on-LAN when a MAC is known. Returns
-    True when its video player (port 9197) answers, False otherwise (off at the wall, no pairing, other network)."""
+    """Wake the TV at ip if it is in standby: the power key when paired (every token on file is tried, the TV takes
+    only its own), Wake-on-LAN when a MAC is known. Returns True when its video player (port 9197) answers, False
+    otherwise (off at the wall, no pairing, other network)."""
     log = log or (lambda m: None)
     if tcp_open(ip, 9197):
         return True
-    token = read_token(ip)
     api = samsung_api(ip)
+    dev = (api or {}).get("device") or {}
+    mac = mac or (dev.get("wifiMac") or "").lower()
     if api is None and not mac:
         return False  # not even the standby API: the set is off, or elsewhere
+    tokens = read_tokens(ip) if api is not None else []
     how = []
-    if token and api is not None:
-        how.append("power key")
-        samsung_power_key(ip, token)
+    if tokens:
+        how.append("power key" + (" (%d tokens on file)" % len(tokens) if len(tokens) > 1 else ""))
     elif api is not None:
         log("tv: %s is in standby but this machine is not paired with it (python3 q_tv.py --pair), so only Wake-on-LAN is tried" % ip)
     if mac:
         how.append("Wake-on-LAN")
-        send_wol(mac)
     if not how:
         return False
-    log("tv: %s is in standby; waking it (%s) ..." % (ip, " + ".join(how)))
+    log("tv: %s (%s, %s) is in standby; waking it (%s) ..." % (ip, dev.get("name", "Samsung TV"), dev.get("PowerState", "?"), " + ".join(how)))
+    if mac:
+        send_wol(mac)
+    for t, name in tokens:
+        if samsung_power_key(ip, t, name):
+            if name == WAKE_NAME:
+                save_token(ip, t)  # Q's own token: file it under this address too
+            break
     end = time.time() + wait_s
     while time.time() < end:
         if tcp_open(ip, 9197):
             log("tv: %s is on" % ip)
             return True
         time.sleep(2)
+    log("tv: %s did not come on in %.0f s" % (ip, wait_s))
     return False
 
 
@@ -647,12 +691,22 @@ class TvCaster(object):
         return self._pick(devs), devs
 
     def _wake_candidate(self):
-        """(ip, mac) of the TV worth waking: the --tv IP, or the TV used last time (if it fits --tv); else None."""
+        """(ip, mac) of the TV worth waking: the --tv IP, the TV used last time (if it fits --tv), else a Samsung TV
+        in standby found on the LAN by its remote-control port (the TV's address may have changed); else None."""
         last = load_last() or {}
         if is_ip(self.target):
             return self.target, (last.get("mac", "") if last.get("ip") == self.target else "")
-        if last.get("ip") and (self.target in ("auto", "") or self.target.lower() in last.get("name", "").lower()):
+        fits = lambda name: self.target in ("auto", "") or self.target.lower() in (name or "").lower()
+        if last.get("ip") and fits(last.get("name")) and (tcp_open(last["ip"], 8001, 0.6) or tcp_open(last["ip"], 9197, 0.6)):
             return last["ip"], last.get("mac", "")
+        hosts = []
+        for _name, own, net in lan_interfaces():
+            hosts += sweep_hosts(own, net)
+        found = [t for t in standby_tvs(hosts) if fits(t[1])]
+        if found:
+            ip, name, power, mac = found[0]
+            self.log("tv: %s (%s) found by its remote-control port, power state %s" % (name, ip, power))
+            return ip, mac
         return None
 
     def pair(self, ip=None):

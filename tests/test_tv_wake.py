@@ -49,8 +49,18 @@ def test_tokens_and_wake_candidate(tmp_path, monkeypatch):
     assert q_tv.read_token("192.168.89.9") == ""
     path = q_tv.save_token("192.168.89.9", "abc123")
     assert path.endswith("192.168.89.9.token") and q_tv.read_token("192.168.89.9") == "abc123"
+    # the robot caster's pairing and the laptop's tv-open pairing come with their own client names
+    (tmp_path / ".tv-token").write_text("robot-tok\n")
+    (tmp_path / ".config" / "tv-open").mkdir(parents=True)
+    (tmp_path / ".config" / "tv-open" / "192.168.89.46.token").write_text("laptop-tok\n")
+    toks = q_tv.read_tokens("192.168.89.9")
+    assert toks[0] == ("abc123", q_tv.WAKE_NAME) and ("robot-tok", "YansheeRobot") in toks and ("laptop-tok", "ClaudeRemote") in toks
+    assert toks.index(("robot-tok", "YansheeRobot")) < toks.index(("laptop-tok", "ClaudeRemote"))  # this address first, other addresses after
+    monkeypatch.setattr(q_tv, "lan_interfaces", lambda: [])  # no network sweep in a unit test
+    monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: ip == "192.168.89.9" and port == 8001)  # the last TV in standby
     c = q_tv.TvCaster.__new__(q_tv.TvCaster)
     c.target = "auto"
+    c.log = lambda m: None
     assert c._wake_candidate() is None  # nothing remembered yet
     q_tv.save_last({"ip": "192.168.89.9", "name": "[TV] Samsung", "control": "http://192.168.89.9:9197/upnp/control/AVTransport1"})
     last = json.load(open(str(tmp_path / "last_tv.json")))
@@ -60,11 +70,18 @@ def test_tokens_and_wake_candidate(tmp_path, monkeypatch):
     assert c._wake_candidate() == ("192.168.1.6", "")
     c.target = "LG"
     assert c._wake_candidate() is None
+    # a standby TV found by its remote-control port on the LAN, when the remembered one is gone
+    c.target = "auto"
+    monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: False)
+    monkeypatch.setattr(q_tv, "lan_interfaces", lambda: [("wlo1", "192.168.89.253", q_tv.ipaddress.ip_network("192.168.89.0/24"))])
+    monkeypatch.setattr(q_tv, "standby_tvs", lambda hosts, workers=64: [("192.168.89.46", "85\" Crystal UHD", "standby", "20:15:de:2c:84:86")])
+    assert c._wake_candidate() == ("192.168.89.46", "20:15:de:2c:84:86")
 
 
 def test_wake_tv_gives_up_quietly_when_the_set_is_off(monkeypatch):
     monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: False)
     monkeypatch.setattr(q_tv, "samsung_api", lambda ip, timeout=3: None)
+    monkeypatch.setattr(q_tv, "read_tokens", lambda ip: [])  # not paired
     logs = []
     assert q_tv.wake_tv("192.0.2.1", "", logs.append, wait_s=0.0) is False and logs == []
     # standby API up, not paired: only Wake-on-LAN, with a hint about pairing
@@ -72,9 +89,10 @@ def test_wake_tv_gives_up_quietly_when_the_set_is_off(monkeypatch):
     monkeypatch.setattr(q_tv, "send_wol", lambda mac: True)
     assert q_tv.wake_tv("192.0.2.1", "20:15:de:2c:84:86", logs.append, wait_s=0.0) is False
     assert any("not paired" in m for m in logs) and any("Wake-on-LAN" in m for m in logs)
-    # paired: the power key is sent and the set comes up
-    monkeypatch.setattr(q_tv, "read_token", lambda ip: "tok")
+    # paired: the power key is sent (the TV takes its own token out of those on file) and the set comes up
+    monkeypatch.setattr(q_tv, "read_tokens", lambda ip: [("old", q_tv.WAKE_NAME), ("tok", "YansheeRobot")])
+    monkeypatch.setattr(q_tv, "save_token", lambda ip, token: None)
     keys = []
-    monkeypatch.setattr(q_tv, "samsung_power_key", lambda ip, token, name=q_tv.WAKE_NAME, hold=12: keys.append(ip) or True)
+    monkeypatch.setattr(q_tv, "samsung_power_key", lambda ip, token, name=q_tv.WAKE_NAME, hold=12: (keys.append((ip, name)) or True) if token == "tok" else False)
     monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: bool(keys))
-    assert q_tv.wake_tv("192.0.2.1", "", logs.append, wait_s=1.0) is True and keys == ["192.0.2.1"]
+    assert q_tv.wake_tv("192.0.2.1", "", logs.append, wait_s=1.0) is True and keys == [("192.0.2.1", "YansheeRobot")]  # the first token was refused, the robot's worked with its own name
