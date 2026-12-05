@@ -547,6 +547,160 @@ answers on port 8001, and again when a reply needs the TV; `python3 q_tv.py --pa
 (`~/.cache/q_tv/<ip>.token`; the robot's `~/.tv-token` is honoured). Not yet exercised on the office TV from the
 laptop: it was off the network on 1 Dec. Tests: tests/test_tv_wake.py (frames, packet, tokens, the decision).
 
+## 10j. ALEX 2040 and the company profile in the brains (2026-12-02)
+
+Four agents worked on the brains on 1-2 Dec; this section records the merge. The Arabic brain grew from 46 to 98 rows,
+the English one from 22 to 74 (both tables now have the five columns keywords / question / answer / TV / gesture).
+
+- **ALEX 2040** (the Alexandria agent): presentation rows whose answers carry `[[slide:alex/alex_pNN.mp4]]` markers
+  and `⏸` pauses (opening, tasks 1-5, closing, the full talk), plus Q&A rows on the project; `Latest project` points
+  to ALEX 2040. The project/portfolio words left the guard row.
+- **Company profile 2026** (the profile agent): 52 rows per brain from "Cube Company Profile 2026.pdf", every fact from
+  the profile, TV column `cube/cube_pNN.mp4`. Merged before the fallback row in the order given (ties go to the earlier
+  row; bare place names rely on it). The general past-work phrases (مشاريعكم, بورتفوليو, أعمالكم, اشتغلتوا على ايه)
+  moved from `Latest project` to `Past work`; the client phrases (عميل/عملاء/زباين/بتشتغلوا مع مين, `client`) left
+  the guard row so `Clients` answers them (`selftest()` updated: "مين عملاءكم" -> Clients). The guard keeps prices,
+  contracts, tenders, safety, codes, permits. Services words (خدماتكم, بتقدموا ايه) moved from `What is Cube?` to
+  `Services`. English fixes while merging: the bare `about` keyword of `What is Cube?` (it answered every "tell me
+  about ..."), `stars`/`stats`/`time`/`phone` as bare words (they fired on "starts", "station", "what time is it"),
+  and hyphenated keywords (`data-driven`): the loader turns `a-b` into one slot with two alternatives, so write
+  `data driven`.
+- **TV media** (the deck agent): 95 + 80 pages rendered as 1920x1080 PNG stills and 25 s H.264 clips (722 MB).
+  Trimmed for the robot: only the 30 + 50 referenced clips (plus welcome, founder and the `key_*` clips) stay in
+  `tv_media/alex/` and `tv_media/cube/`, 204 MB in all; the 271 other files went to `tv_media/_all/` (git-ignored,
+  skipped by the robot sync). `tests/test_media_refs.py` keeps the two in step.
+- Tests: `tests/test_brain_alex.py`, `tests/test_brain_cube.py` (now against the real brains, English included),
+  `tests/test_media_refs.py`; both `--selftest`s pass (57/57 Arabic, 26/26 English).
+
+Open points from the agents' notes, to settle with Cube:
+
+1. The profile's values differ from the wiki rows: profile philosophy = Spirit Care + Earth Care + Science & Technology
+   with five elements (Soul, Sun, Air, Water, Earth) and the ALEX deck's "five principles", against the wiki's Four
+   Cares (Spirit, Mind, Body, Earth). Both are in the brain (`The Four Cares` vs `Design principles 2026` /
+   `Alex: Cube's five principles`); decide which Q should say when asked for "the principles".
+2. The presentation rows speak the task titles ("المهمة الأولى: ...") as written in the deck; a visitor may prefer a
+   plain sentence.
+3. Slides missing: task 3 (the administrative problem) has no page of its own in the deck and shows two generic pages
+   (`alex_p89`, `alex_p95`); task 4 names past projects (Duqm, Ras El Hekma, China Planet, Tutera Land) that are not in
+   the ALEX deck, so it shows deck renders instead (`alex_p47`, `p19`, `p48`, `p16`, `p39`). Pictures of those projects
+   would need clips of their own (`scripts/build_tv_media.py`), e.g. from the profile pages in `tv_media/_all/cube/`.
+4. Facts the profile does not give: the names of the 15+ awards (only the count), team size, the years and sizes of
+   most projects, whether they were built or are concepts; the one-line projects of pages 62-78 have names only.
+5. Discrepancies inside the profile: HQ address "6 Al-Somal St., Al-Korba" on the cover vs "9 Bosta street, Korba"
+   on p08 (the Contact row says p08, the cover is what the TV shows); the Oman vision says 20 million tourists by 2040
+   in one place and 2034 in another (the row gives no year); "25th anniversary" artwork vs "35 years" on p20.
+6. Known matcher weak spots: the bare keywords `فين`, `مكتب` and English `where` answer any "where ..." sentence;
+   English `traffic`, `hotel`, `school`, `capital` as bare words answer room talk about those things.
+
+## 10k. The 712 first dialogue, gestures that follow the voice, and a spoken test bench (2026-12-05)
+
+The ceremony script (`Q_First_Dialogue_712_Final_17.pdf`: Dr Ashraf and four of the Q team ask 17 scripted questions on
+stage) is now the first table of both brains (`712 Q01`..`712 Q17`; `Who is Q? · 712 Q01` replaced the old "Who is Q?"
+row and kept its keywords). Answers are the script verbatim (spoken form: "Q" -> كيو, "د. أشرف" -> دكتور أشرف, 35 as
+digits; the closing slogan is screen text and is not spoken). Each row has 60-140 keyword phrases: the stage wording,
+paraphrases, an MSA rewrite and the recogniser's habits. Bare words that stole these questions were removed from
+existing rows (فريق/الفريق from Studios, اشرف from Founder, اخر المشروع from Mamoura, راس الحكمه from Past waterfront,
+باي from Closing).
+
+Markers inside any answer (not only slide presentations): `⏸` = 0.8 s of silence (`⏸⏸` = 1.6 s), `[[gesture:CELL]]` =
+start that gesture when the voice reaches this point (CELL = anything the Gesture column accepts; `none` lowers the
+arms). A later marker replaces a running `talk`/`look` plan at its next step and waits for a running built-in to finish;
+only the latest pending marker plays. Answers with markers are never trimmed to 60 words. README: "Presentations,
+pauses and gestures in an answer".
+
+Matcher fixes found by speaking the questions through Cohere (`tools/spoken_eval.py`, below): Arabic punctuation is
+stripped (Cohere appends "؟" to nearly every question, so "أنت مين؟" used to fall back); the wake pattern needs a word
+boundary (the ending of "الإمكانيات" woke the robot and left "الإمكان"); "مين كيو"/"كيو مين" keep their subject;
+Cohere's spellings "هي كيو", "هيكيو", "ياتيو", "يا تي", "يا كايو" wake; a Latin "q"/"cube" and the future prefix "هات"
+(هاتاخد -> هتاخد) are normalised; spelt-out numbers become digits (الفين وسبعة وعشرين -> 2027); each heard word serves
+one keyword slot ("كباية" no longer satisfies "باي باي").
+
+`tools/spoken_eval.py` synthesises each question (Piper, VoiceTut Hassan/Hanan or ElevenLabs), optionally adds hall
+noise (`--noise 15`) or speed, runs it through the live pipeline's own Cohere + Sygma + cleaning, then through the
+matcher, and reports the transcript and the row per case (`tools/cases_712.tsv`: 52 spoken variants of the 17
+questions + 17 existing-row/chatter cases; `--from-brain` adds every row's own title question). Results 5 Dec, 181
+cases: Hassan 95.6 %, Hassan + 15 dB noise 95.6 %, Hanan + 12 dB noise 96.1 %, Piper 88.4 %; all 52 spoken 712
+variants pass with every voice. Remaining misses are single-word row titles and proper names Piper mispronounces
+(بوردووك, ريد هيلز, فورتكس, طربول, كيميت, الأقصر, قصر مصر). Noise costs 1-2 points; the Egyptian voices are recognised
+better than Piper's Jordanian one.
+
+`scripts/build_brief_pdf.py` renders the English brain as `Q_Brain_Brief_Yanshee.pdf` (one card per row with the
+markers shown as tags, the Arabic stage line under each 712 row; Edge/Chrome headless, LibreOffice fallback).
+
+## 10l. Show hardening and the awards ceremony (2026-12-05/06)
+
+A rehearsal answered 712 Q07 twice: the presenter's question reached Q in two pieces 27 s apart and the 3-word tail
+"في شهر ابريل" alone scored 0.8 on a short keyword. Four fixes, each with tests:
+- `--wake strict` (the show mode): Q answers only a sentence with a trigger word anywhere in it (يا كيو, كيو, روبوت,
+  يا روبوت, robot, q, hey q and Cohere's spellings) or one arriving within `--wake-window` 10 s after a bare call
+  ("يا كيو" → "أيوه، اتفضل."). `--wake lenient` is the old behaviour (default, so nothing changes by accident).
+- Busy gate (all modes): sentences heard while Q speaks (+1.5 s grace) are dropped; "speaking" is tracked from the audio
+  chunks sent (browser path) or RobotAudio.busy_until (robot path). Stop phrases still work.
+- Repeat guard: the same row within `--repeat-after` 60 s is not repeated unless the sentence carries a trigger word, scores
+  ≥ 0.95 and has ≥ 3 content words; the fallback answer at most once per 20 s; in strict mode a fragment with < 2 content
+  words needs a 0.95 score.
+- Fragment-proof keywords: 734 Arabic and ~190 English phrases removed or extended (bare words like فريق, جوايز, انجازات,
+  مكتب, 2027, مشروع ايه and generic two-word phrases); tests/test_brain_fragments.py (252 tests) checks every head/tail of
+  the 17 questions and 60 hall sentences stay silent. Spoken bench after: 60/60 (CPU run, GPU was busy).
+
+Panic key: `--panic-key esc` (pynput global hotkey on X11; `none`, `f12`, `ctrl+alt+q` …). Esc anywhere cuts the voice
+(laptop, page, and the robot player via pkill + restart), drops the queue, stops slides and the TV cast, lowers the arms,
+ignores sentences for 2 s. The page has a STOP button and Esc; POST /stop.
+
+Director's notes applied: calm/warm voice settings for ElevenLabs (`ELEVENLABS_VOICE_SETTINGS` override), the Q identity
+screen (`q_identity.mp4 loop`) in the TV column of 712 Q01-Q16, and the finale: Q17 starts with `[[slide:q_finale.mp4]]`
+(75 s: identity → dims to black → the letter Q fades in, with "Piano Cinematic Sad Dream Score" by echoes_of_lumen,
+Pixabay licence, embedded; the TV plays the music under Q's voice). NOTE: no Q mark exists in the company profile; the
+white ring + red Cube triangle is OUR design (scripts/build_tv_media.py q_mark()) until the director supplies one.
+Duration estimate: ~4 min of Q speech, ~10-11 min with the questions.
+
+Awards ceremony (`q_awards.py`, data `tv_media/awards/awards.json` built by scripts/build_awards_media.py from
+awards/Cube_Awards_50_Photos.xlsx + photos; 52 calls award by award: spark 8, pillar 12, compass 8, rising line 5,
+first light 6, lighthouse 11, keystone + frame "winner announced on stage"). Arms itself after Q17 (or on "يلا نكرم
+الفريق" and similar; the Q16 question "قبل توزيع الجوائز" is tested NOT to start it); "التالي"/→ calls the next person:
+award card clip (2.5 s drum roll) then the photo clip with applause from the TV, Q says the award, studio, ⏸⏸, the name
+with a `[[gesture:clap]]`, then the note (10 people have one, rendered in Egyptian Arabic); "ارجع"/← previous, an award
+name jumps, Esc stops a call, Esc twice or "اقفل التكريم" ends. Timing constant REVEAL_PAUSES in q_awards.py; the log
+prints the cast-to-name gap per call for tuning. Arabic transliterations of the 50 names are in
+tv_media/awards/names_ar.tsv (hand-correct there, rebuild with `--data-only`). Data oddities: 4 Management rows without
+"#", photos of mixed sizes (one 200 px), one photo with a LinkedIn "#OPENTOWORK" banner (Ali Ahmed Elsayed).
+
+Clap gesture (`clap`, `clap x2`, `applaud`, `تصفيق`): ShoulderRoll raises the arms forward, ShoulderFlex 170/10 ↔ 155/25
+claps 1.4×/s for 4.2 s; MuJoCo clearance checked (hands 28 mm, forearm-torso ≥ 12.6 mm); stop always opens the arms
+before lowering. UNTESTED on the real robot: see .agent_progress/clap.md for the first-try checklist (hold the robot).
+
+## 10m. Final pass before the show: three reviews and their fixes (2026-12-05)
+
+Three read-only reviews (pipeline paths, awards data + brains, hardware safety) ran over the 6 Dec work; everything they
+confirmed was fixed the same day, each with a regression test:
+- Esc left a stale busy clock: panic_stop never reset `hub.speaking_until`, so after cutting a 40 s answer the next reply
+  re-armed a ~39 s busy window and Q ignored the hall. panic_stop now zeroes it and forgets the repeat-guard entry of the
+  reply it cut, so the guest can re-ask (test_wake_gate).
+- The audio worker had no exception guard: one recogniser error froze the pipeline with a frozen level meter and nothing
+  in the log. The per-frame body now logs the traceback, publishes "recogniser error" to the page and carries on.
+- A held Esc auto-repeats under X; two accepted presses within 3 s counted as "Esc twice" and ended the ceremony.
+  panic_key drops activations closer than HELD_GAP_S (0.5 s) to the previous one; the ceremony counts panics only while
+  running, and "done" resumes at the next recipient instead of restarting from the intro.
+- Lines spoken within the 2 s panic cooldown were muted while their slide still cast (the outro after a double Esc).
+  Ceremony._say now defers such a line until the cooldown is over.
+- Two cuts 1-2 s apart raced `_start_player` (AttributeError on a None Popen): a player lock, the Popen stays local until
+  "ready" (tests/test_robot_audio.py).
+- Robot speaker failure mid-show lost the reply: play_chunk falls back to the page (laptop speakers) and logs one line.
+- A spoken stop phrase stopped the voice but not the TV clip (75 s finale music kept playing): stop_presentation stops
+  the TV too.
+- Awards triggers were too loose: bare "يلا"/"كمل" advanced or started the armed ceremony without the wake word;
+  "خلص التكريم؟" ended it; "نبدأ الحفل" (an MC opener) started it. Starting from armed needs "يا كيو", bare go-words are
+  dropped, question forms and NOT_TRIGGER guard is_end and is_trigger too, "نبدأ الحفل" removed.
+- The two "announced on stage" suspense clips (51, 52) were never cast (compose() took the card branch); fixed.
+- Photo crops cut three faces (orders 3, 29, 45): build_awards_media.py now frames each portrait on the detected face
+  (OpenCV Haar, fallback to the old crop, hand overrides in tv_media/awards/crops.tsv); 26 photos re-framed, all 50
+  checked on a contact sheet. Ali Ahmed Elsayed's banner photo was replaced by the user and rebuilt.
+- Missing panic key (no pynput / no display) is now a WARNING in the log and on the page, replayed to a page opened later.
+- shift+→ / shift+← also drive the ceremony (plain arrows stay); keep the Q page focused on stage.
+- q_tv.py tests: the two failures were stale expectations after the TV-label work (names file pushed to the Pi, a class
+  default for `want_mac`); fixed, suite green.
+Still not tried on hardware: everything in HANDOVER item 9.
+
 ## 11. Open items / suggested next steps
 
 1. Done 2026-11-03: Cohere + Sygma is `--model cohere` in `live_arabic_web.py` (Whisper stays the default, Munsit

@@ -34,6 +34,7 @@ import numpy as np
 MIC_RATE = 16000
 MIC_BLOCK = 2048                       # bytes per read = 64 ms at 16 kHz
 MIC_CMD = "arecord -q -D default -f S16_LE -c 1 -r %d -t raw -" % MIC_RATE
+MIC_CLEANUP_CMD = "pkill -xf '%s'; true" % MIC_CMD       # the microphone only (the player keeps running)
 CLEANUP_CMD = "pkill -xf '%s'; pkill -f '[q]_player.py'; true" % MIC_CMD   # ours only; the robot's own services do not use these
 SUDO = "sudo -n "                      # the robot's own services use the sound card as root; ALSA's dmix/dsnoop shared memory is then
                                        # root-only, so our two audio processes run as root too (pi has passwordless sudo on the Yanshee)
@@ -45,6 +46,9 @@ PLAYER_CMD = "python3 -u %s %d %d" % (REMOTE_PLAYER, PLAY_RATE, BLOCK_BYTES)
 DEFAULT_USER, DEFAULT_PASSWORD = "pi", os.environ.get("YANSHEE_PASSWORD", "raspberry")
 REST_PORT = 9090
 ECHO_LAG_S = 0.85                      # send -> sounds on the robot -> its microphone -> here (measured 2026-11-04 with --latency)
+CONNECT_TRIES = 3              # first-handshake attempts before giving up (a Pi just booted is slow)
+CONNECT_WAIT_S = 40            # seconds allowed per attempt
+
 
 # Runs on the robot (Python 3.5): stdin = PCM from us, stdout = "ready"/"idle" lines. Keeps aplay fed with silence so the
 # device never closes; a small pipe to aplay (F_SETPIPE_SZ = 1031) keeps our lead over the DAC short.
@@ -125,31 +129,48 @@ class RobotAudio:
         self.log = log or (lambda s: print("    robot: " + s, flush=True))
         self.env = dict(os.environ, SSHPASS=password)
         self.ssh = ["sshpass", "-e", "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-                    "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=3", "-o", "ServerAliveCountMax=3",
+                    "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=6",
                     "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/qy-ssh-%C", "-o", "ControlPersist=120", "%s@%s" % (user, host)]
         self.busy_until = 0.0          # when the robot will have finished sounding what we sent
         self.quiet_until = 0.0         # the microphone is ignored until then
         self.mic_proc, self.play_proc, self.sudo, self._player_t = None, None, "", 0.0
         self.gate = True               # False = keep listening while the robot talks (measurements only)
         self.stop, self.lock, self.sent_s = threading.Event(), threading.Lock(), 0.0
+        self.player_lock = threading.RLock()   # one cut() or _start_player() at a time (two panic cuts 1-2 s apart used to race)
 
     # --- link ---
     def _run(self, remote, timeout=25, input=None):
         return subprocess.run(self.ssh + [remote], env=self.env, timeout=timeout, input=input, capture_output=True)
 
     def connect(self, player=True, mic=True):
-        try:
-            r = self._run("true")
-        except FileNotFoundError:
-            raise RuntimeError("sshpass is not installed (sudo apt install sshpass)")
-        if r.returncode:
-            raise RuntimeError("cannot ssh to %s@%s: %s" % (self.user, self.host, r.stderr.decode(errors="replace").strip()[-200:] or "no answer"))
+        r = None
+        for attempt in range(CONNECT_TRIES):          # a freshly booted Pi answers its first ssh handshake slowly
+            try:
+                r = self._run("true", timeout=CONNECT_WAIT_S)
+            except FileNotFoundError:
+                raise RuntimeError("sshpass is not installed (sudo apt install sshpass)")
+            except subprocess.TimeoutExpired:
+                r = None
+            if r is not None and r.returncode == 0:
+                break
+            if attempt + 1 < CONNECT_TRIES:
+                self.log("the robot at %s does not answer ssh yet (try %d/%d), retrying" % (self.host, attempt + 1, CONNECT_TRIES))
+                time.sleep(3)
+        if r is None or r.returncode:
+            err = r.stderr.decode(errors="replace").strip()[-200:] if r is not None else "handshake timed out"
+            raise RuntimeError("cannot ssh to %s@%s after %d tries: %s" % (self.user, self.host, CONNECT_TRIES, err or "no answer"))
         self.sudo = SUDO if self._run(SUDO + "true").returncode == 0 else ""
         if not self.sudo:
             self.log("no passwordless sudo on the robot: audio runs as %s and may be refused while the robot's own services use the sound card" % self.user)
         self._run(self._cleanup_cmd())                      # leftovers of an earlier run that did not close
         if player:
-            up = self._run("cat > %s" % REMOTE_PLAYER, input=PLAYER.encode())
+            for attempt in range(CONNECT_TRIES):      # the Pi's sshd drops some connections while it is busy (255, no text)
+                up = self._run("cat > %s" % REMOTE_PLAYER, input=PLAYER.encode())
+                if up.returncode == 0:
+                    break
+                if attempt + 1 < CONNECT_TRIES:
+                    self.log("ssh to the robot dropped while copying the player (try %d/%d), retrying" % (attempt + 1, CONNECT_TRIES))
+                    time.sleep(2)
             if up.returncode:
                 raise RuntimeError("cannot copy the player to the robot: %s" % up.stderr.decode(errors="replace").strip()[-200:])
             self._start_player()
@@ -161,25 +182,30 @@ class RobotAudio:
         return CLEANUP_CMD.replace("pkill", self.sudo + "pkill")
 
     def _start_player(self):
-        self._player_t = time.time()
-        self.play_proc = subprocess.Popen(self.ssh + [self.sudo + PLAYER_CMD], env=self.env,
-                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        said, deadline = [], time.time() + 20
-        while time.time() < deadline:
-            if not select.select([self.play_proc.stdout], [], [], max(0.0, deadline - time.time()))[0]:
-                break
-            line = self.play_proc.stdout.readline()
-            if not line:
-                break
-            if line.strip() == b"ready":
-                threading.Thread(target=self._player_log, daemon=True).start()
-                return
-            said.append(line.decode(errors="replace").rstrip())
-        try:
-            self.play_proc.kill()
-        except OSError:
-            pass
-        raise RuntimeError("the robot's player did not start: %s" % ("; ".join(said)[-300:] or "no 'ready' within 20 s"))
+        """Start the player on the Pi and wait (up to 20 s) for its "ready"; only then it becomes self.play_proc. The Popen is
+        local until then, so a cut() from another thread meanwhile (it takes player_lock and waits) never leaves this one
+        reading from None; a player that does not get ready is killed here."""
+        with self.player_lock:
+            self._player_t = time.time()
+            proc = subprocess.Popen(self.ssh + [self.sudo + PLAYER_CMD], env=self.env,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            said, deadline = [], time.time() + 20
+            while time.time() < deadline:
+                if not select.select([proc.stdout], [], [], max(0.0, deadline - time.time()))[0]:
+                    break
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                if line.strip() == b"ready":
+                    self.play_proc = proc
+                    threading.Thread(target=self._player_log, args=(proc,), daemon=True).start()
+                    return
+                said.append(line.decode(errors="replace").rstrip())
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            raise RuntimeError("the robot's player did not start: %s" % ("; ".join(said)[-300:] or "no 'ready' within 20 s"))
 
     def close(self):
         self.stop.set()
@@ -225,8 +251,13 @@ class RobotAudio:
             if self.stop.is_set():
                 break
             err = p.stderr.read().decode(errors="replace").strip()
-            self.log("microphone stream ended%s; reconnecting in 2 s" % (" (%s)" % err[-120:] if err else ""))
+            rc = p.wait()
+            self.log("microphone stream ended (ssh exit %d%s); reconnecting in 2 s" % (rc, ", " + err[-120:] if err else ""))
             time.sleep(2)
+            try:                                             # the old arecord outlives its dropped ssh session on the Pi
+                self._run(self.sudo + MIC_CLEANUP_CMD, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     # --- speakers ---
     def play(self, sr, pcm):
@@ -235,8 +266,10 @@ class RobotAudio:
         if self.play_proc is None or self.play_proc.poll() is not None:
             if self.play_proc is None or time.time() - self._player_t < 10:
                 raise RuntimeError("the robot's player is not running")
-            self.log("the player stopped; starting it again")
-            self._start_player()
+            with self.player_lock:                           # not while a cut() restarts it
+                if self.play_proc is None or self.play_proc.poll() is not None:
+                    self.log("the player stopped; starting it again")
+                    self._start_player()
         pcm = resample(pcm, sr, PLAY_RATE)
         dur = len(pcm) / PLAY_RATE
         with self.lock:
@@ -245,12 +278,42 @@ class RobotAudio:
             self.busy_until = start + dur
             self.quiet_until = self.busy_until + self.tail
             self.sent_s += dur
-            self.play_proc.stdin.write(pcm.tobytes())
-            self.play_proc.stdin.flush()
+            proc = self.play_proc
+            if proc is None:                                 # a cut() landed since the check above
+                raise RuntimeError("the robot's player is not running")
+            proc.stdin.write(pcm.tobytes())
+            proc.stdin.flush()
         return start
 
-    def _player_log(self):
-        for line in self.play_proc.stdout:
+    def cut(self, quiet=2.0):
+        """The panic key: silence the speakers now. The chunks still to sound sit in the player on the Pi (its queue, then
+        aplay's 150 ms buffer), so closing our end would let them finish; instead the player is killed on the robot (its aplay
+        ends with it, within ~0.3 s) and a fresh one is started, about a second over the multiplexed link. A play() meanwhile
+        fails ("player is not running") rather than sounds. The microphone stays muted for `quiet` s. One cut at a time
+        (player_lock): a second cut while the first waits for the new player's "ready" waits its turn, then cuts that one."""
+        with self.lock:                                      # silence and the mute at once, before waiting for the lock
+            self.busy_until = time.time()
+            self.quiet_until = time.time() + quiet
+        with self.player_lock:
+            with self.lock:
+                p, self.play_proc = self.play_proc, None
+            if p is not None:
+                for end in ((lambda: p.stdin.close()), p.kill):
+                    try:
+                        end()
+                    except OSError:
+                        pass
+            try:
+                self._run(self.sudo + "pkill -f '[q]_player.py'; true", timeout=8)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                self.log("panic stop: could not kill the player on the robot: %s" % e)
+            try:
+                self._start_player()
+            except RuntimeError as e:
+                self.log("panic stop: the player did not start again: %s" % e)
+
+    def _player_log(self, proc):
+        for line in proc.stdout:
             line = line.decode(errors="replace").strip()
             if line and line != "idle":
                 self.log("player: " + line[-200:])

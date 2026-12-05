@@ -11,6 +11,7 @@ Engine specs are "engine" or "engine:voice". Keys (Munsit) come from the environ
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import wave
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -29,6 +31,30 @@ from q_yanshee import for_speech  # noqa: E402  the same cleaning the robot-side
 
 sys.path.insert(0, HERE)
 from cloud_asr import _env  # noqa: E402  (reads llm_model/.env too)
+
+def voice_settings_from_env(name, defaults):
+    """`defaults` updated with the JSON object in environment variable `name` (or llm_model/.env), e.g.
+    ELEVENLABS_VOICE_SETTINGS='{"stability": 0.5, "speed": 1.0}'. Unknown keys are passed through to the API;
+    the empty string / "{}" keeps the defaults, "null" sends no settings at all (the voice's stored defaults)."""
+    try:
+        raw = _env(name)
+    except RuntimeError:
+        raw = ""
+    raw = (raw or "").strip()
+    if not raw:
+        return dict(defaults)
+    try:
+        override = json.loads(raw)
+    except ValueError as e:
+        raise RuntimeError("%s is not valid JSON (%s): %s" % (name, e, raw[:120]))
+    if override is None:
+        return None
+    if not isinstance(override, dict):
+        raise RuntimeError("%s must be a JSON object, e.g. {\"stability\": 0.6}" % name)
+    out = dict(defaults)
+    out.update(override)
+    return out
+
 
 VOICETUT_PYTHON = os.path.expanduser("~/.venvs/voicetut/bin/python")
 VOICETUT_MODEL = os.environ.get("VOICETUT_MODEL", "mohammedaly22/VoiceTut-TTS")
@@ -83,11 +109,15 @@ class MunsitTTS:
     BASE = "https://api.munsit.com/api/v1"
     MODEL = "faseeh-v1-preview"
 
-    def __init__(self, voice="Fares", stability=0.5, speed=1.0):
+    VOICE_SETTINGS = {"stability": 0.5, "speed": 1.0}      # Faseeh's two knobs; MUNSIT_VOICE_SETTINGS='{"speed": 0.95}' overrides
+
+    def __init__(self, voice="Fares", stability=None, speed=None):
         self.key = _env("MUNSIT_API_KEY")
         if not self.key:
             raise RuntimeError("MUNSIT_API_KEY is not set (put it in llm_model/.env)")
-        self.stability, self.speed = stability, speed
+        vs = voice_settings_from_env("MUNSIT_VOICE_SETTINGS", self.VOICE_SETTINGS) or dict(self.VOICE_SETTINGS)
+        self.stability = vs["stability"] if stability is None else stability
+        self.speed = vs["speed"] if speed is None else speed
         self.voices = self.list_voices()
         hit = [v for v in self.voices if v.get("voice_id") == voice] or [v for v in self.voices if (v.get("name") or "").lower() == voice.lower()]
         if not hit:
@@ -101,7 +131,38 @@ class MunsitTTS:
         data = json.loads(urllib.request.urlopen(req, timeout=60).read())
         return data if isinstance(data, list) else (data.get("voices") or data.get("data") or [])
 
+    MIN_WORDS = 4          # sentences shorter than this are joined to the next one before they go to the cloud
+
+    @classmethod
+    def sentences(cls, text):
+        """Split a reply at sentence ends so the first sentence sounds while the rest is still being synthesised."""
+        parts, cur = [], ""
+        for piece in re.split(r"(?<=[.!?؟…])\s+", text.strip()):
+            cur = (cur + " " + piece).strip()
+            if len(cur.split()) >= cls.MIN_WORDS:
+                parts.append(cur)
+                cur = ""
+        if cur:
+            if parts and len(cur.split()) < cls.MIN_WORDS:
+                parts[-1] = parts[-1] + " " + cur
+            else:
+                parts.append(cur)
+        return parts or [text]
+
     def synth(self, text):
+        """Sentence by sentence, two requests in flight: the next sentence is fetched while the current one plays."""
+        parts = self.sentences(text)
+        if len(parts) == 1:
+            for item in self._synth_one(parts[0]):
+                yield item
+            return
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(lambda t: list(self._synth_one(t)), part) for part in parts]
+            for f in futures:
+                for item in f.result():
+                    yield item
+
+    def _synth_one(self, text):
         body = json.dumps({"voice_id": self.voice["voice_id"], "text": text, "stability": self.stability, "speed": self.speed, "streaming": False}).encode()
         req = urllib.request.Request(self.BASE + "/text-to-speech/" + self.MODEL, data=body, method="POST",
                                      headers={"x-api-key": self.key, "Content-Type": "application/json"})
@@ -177,8 +238,99 @@ class VoiceTutTTS:
             self.p.kill()
 
 
-ENGINES = {"voicetut": VoiceTutTTS, "munsit": MunsitTTS, "piper": PiperTTS}
-DEFAULT_VOICE = {"voicetut": "Ahmed", "munsit": "Fares", "piper": "ar_JO-kareem-medium"}
+
+class ElevenLabsTTS:
+    """ElevenLabs (cloud): the streaming endpoint, 24 kHz PCM back. Voice = a name from the account's voices (premade
+    ones on the free plan; library voices such as the Egyptian Haytham/Masry/Hazem once added on a paid plan) or a
+    voice_id. Model: eleven_v3 (default), eleven_turbo_v2_5, eleven_flash_v2_5, eleven_multilingual_v2 via
+    'elevenlabs:Voice@model'. Sentence by sentence with one request prefetched (see MunsitTTS.sentences)."""
+    BASE = "https://api.elevenlabs.io/v1"
+    MODEL = "eleven_v3"
+    LANGUAGE = "ar"      # passed to the v2.5 models; v3 detects the language itself
+    # The ceremony delivery (director's notes: calm, confident, warm, not robotic): steadier than the default 0.5,
+    # close to the voice, a little style, speaker boost, slightly slower than normal (speed 0.7-1.2 per the docs).
+    # ELEVENLABS_VOICE_SETTINGS='{"stability": 0.5, "speed": 1.0}' (JSON) overrides any key; 'null' sends none.
+    VOICE_SETTINGS = {"stability": 0.6, "similarity_boost": 0.8, "style": 0.25, "use_speaker_boost": True, "speed": 0.95}
+
+    def __init__(self, voice="George", model=None, voice_settings=None):
+        self.key = _env("ELEVENLABS_API_KEY")
+        if not self.key:
+            raise RuntimeError("ELEVENLABS_API_KEY is not set (put it in llm_model/.env)")
+        if "@" in voice:
+            voice, model = voice.split("@", 1)
+        self.model = model or self.MODEL
+        if voice_settings is None:
+            voice_settings = voice_settings_from_env("ELEVENLABS_VOICE_SETTINGS", self.VOICE_SETTINGS)
+        self.voice_settings = self.settings_for_model(voice_settings, self.model)
+        self.voices = self.list_voices()
+        hit = [v for v in self.voices if v.get("voice_id") == voice] or \
+              [v for v in self.voices if (v.get("name") or "").split(" - ")[0].strip().lower() == voice.strip().lower()]
+        if not hit:
+            raise RuntimeError("ElevenLabs voice %r is not in this account; names: %s" % (
+                voice, ", ".join(sorted((v.get("name") or "?").split(" - ")[0] for v in self.voices))[:600]))
+        self.voice = hit[0]
+        labels = self.voice.get("labels") or {}
+        self.name = "elevenlabs:%s (%s, %s %s)" % (self.voice.get("name", "?").split(" - ")[0], self.model,
+                                                  labels.get("accent", "?"), labels.get("language", ""))
+        self.sr = 24000
+
+    def list_voices(self):
+        req = urllib.request.Request(self.BASE + "/voices", headers={"xi-api-key": self.key})
+        return json.loads(urllib.request.urlopen(req, timeout=60).read()).get("voices") or []
+
+    sentences = MunsitTTS.sentences
+    MIN_WORDS = MunsitTTS.MIN_WORDS
+
+    def synth(self, text):
+        parts = self.sentences(text)
+        if len(parts) == 1:
+            for item in self._synth_one(parts[0]):
+                yield item
+            return
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(lambda t: list(self._synth_one(t)), part) for part in parts]
+            for f in futures:
+                for item in f.result():
+                    yield item
+
+    @staticmethod
+    def settings_for_model(settings, model):
+        """Eleven v3 exposes stability as three steps only (Creative 0.0 / Natural 0.5 / Robust 1.0): snap to the
+        nearest; other models take any value in 0..1. Speed is clamped to the documented 0.7..1.2."""
+        if settings is None:
+            return None
+        out = dict(settings)
+        if "stability" in out and "v3" in model:
+            out["stability"] = min((0.0, 0.5, 1.0), key=lambda x: abs(x - float(out["stability"])))
+        if "speed" in out:
+            out["speed"] = min(1.2, max(0.7, float(out["speed"])))
+        return out
+
+    def _synth_one(self, text):
+        body = {"text": text, "model_id": self.model}
+        if self.voice_settings:
+            body["voice_settings"] = self.voice_settings
+        if "v3" not in self.model and "v4" not in self.model:
+            body["language_code"] = self.LANGUAGE
+        req = urllib.request.Request("%s/text-to-speech/%s/stream?output_format=pcm_24000" % (self.BASE, self.voice["voice_id"]),
+                                     data=json.dumps(body).encode(), method="POST",
+                                     headers={"xi-api-key": self.key, "Content-Type": "application/json"})
+        for attempt in range(3):
+            try:
+                r = urllib.request.urlopen(req, timeout=120)
+                data = r.read()
+                break
+            except urllib.error.HTTPError as e:
+                if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(3 * (attempt + 1))
+                    continue
+                raise RuntimeError("ElevenLabs TTS HTTP %d: %s" % (e.code, e.read().decode(errors="replace")[:300]))
+        pcm = np.frombuffer(data[:len(data) - len(data) % 2], dtype=np.int16)
+        yield self.sr, pcm
+
+
+ENGINES = {"voicetut": VoiceTutTTS, "munsit": MunsitTTS, "elevenlabs": ElevenLabsTTS, "piper": PiperTTS}
+DEFAULT_VOICE = {"voicetut": "Ahmed", "munsit": "Fares", "elevenlabs": "George", "piper": "ar_JO-kareem-medium"}
 
 
 class Spoken(object):
@@ -196,7 +348,8 @@ class Spoken(object):
 
 
 def make_tts(spec, device=None, steps=32):
-    """'voicetut', 'voicetut:Hassan', 'munsit:Fares', 'piper:ar_JO-kareem-medium' -> engine with .name, .sr, .synth(text)."""
+    """'voicetut', 'voicetut:Hassan', 'munsit:Fares', 'elevenlabs:George', 'elevenlabs:Haytham@eleven_turbo_v2_5',
+    'piper:ar_JO-kareem-medium' -> engine with .name, .sr, .synth(text)."""
     engine, _, voice = spec.partition(":")
     engine = engine.strip().lower()
     if engine not in ENGINES:

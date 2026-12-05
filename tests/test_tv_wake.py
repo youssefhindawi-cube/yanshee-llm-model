@@ -45,6 +45,7 @@ def test_wake_on_lan_packet(monkeypatch):
 def test_tokens_and_wake_candidate(tmp_path, monkeypatch):
     monkeypatch.setattr(q_tv, "TOKEN_DIR", str(tmp_path / "tok"))
     monkeypatch.setattr(q_tv, "CACHE", str(tmp_path / "last_tv.json"))
+    monkeypatch.setattr(q_tv, "NAMES_FILE", str(tmp_path / "tok" / "tv_names.json"))
     monkeypatch.setattr(q_tv.os.path, "expanduser", lambda p: str(tmp_path) if p == "~" else p)
     assert q_tv.read_token("192.168.89.9") == ""
     path = q_tv.save_token("192.168.89.9", "abc123")
@@ -58,10 +59,10 @@ def test_tokens_and_wake_candidate(tmp_path, monkeypatch):
     assert toks.index(("robot-tok", "YansheeRobot")) < toks.index(("laptop-tok", "ClaudeRemote"))  # this address first, other addresses after
     monkeypatch.setattr(q_tv, "lan_interfaces", lambda: [])  # no network sweep in a unit test
     monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: ip == "192.168.89.9" and port == 8001)  # the last TV in standby
-    c = q_tv.TvCaster.__new__(q_tv.TvCaster)
+    c = q_tv.TvCaster.__new__(q_tv.TvCaster)   # no __init__: no server thread; the class default says "--tv is no label"
     c.target = "auto"
     c.log = lambda m: None
-    assert c._wake_candidate() is None  # nothing remembered yet
+    assert c.want_mac == "" and c._wake_candidate() is None  # nothing remembered yet
     q_tv.save_last({"ip": "192.168.89.9", "name": "[TV] Samsung", "control": "http://192.168.89.9:9197/upnp/control/AVTransport1"})
     last = json.load(open(str(tmp_path / "last_tv.json")))
     assert "mac" in last  # the MAC is looked up (empty on a machine that never spoke to that IP)
@@ -76,6 +77,22 @@ def test_tokens_and_wake_candidate(tmp_path, monkeypatch):
     monkeypatch.setattr(q_tv, "lan_interfaces", lambda: [("wlo1", "192.168.89.253", q_tv.ipaddress.ip_network("192.168.89.0/24"))])
     monkeypatch.setattr(q_tv, "standby_tvs", lambda hosts, workers=64: [("192.168.89.46", "85\" Crystal UHD", "standby", "20:15:de:2c:84:86")])
     assert c._wake_candidate() == ("192.168.89.46", "20:15:de:2c:84:86")
+    # --tv is a saved label: the TV is picked by its MAC. The remembered TV, in standby, is woken only if it is that TV
+    c.target, c.want_mac = "meeting room", "20:15:de:2c:84:86"
+    monkeypatch.setattr(q_tv, "lan_interfaces", lambda: [])
+    monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: ip == "192.168.89.9" and port == 8001)
+    with open(str(tmp_path / "last_tv.json"), "w") as f:   # written directly: save_last would replace the MAC from the neighbour table
+        json.dump({"ip": "192.168.89.9", "name": "[TV] Samsung", "control": "http://192.168.89.9:9197/x", "mac": "20:15:DE:2C:84:86"}, f)
+    assert c._wake_candidate() == ("192.168.89.9", "20:15:DE:2C:84:86")
+    with open(str(tmp_path / "last_tv.json"), "w") as f:
+        json.dump({"ip": "192.168.89.9", "name": "[TV] Samsung", "control": "http://192.168.89.9:9197/x", "mac": "aa:bb:cc:dd:ee:ff"}, f)
+    monkeypatch.setattr(q_tv, "lan_interfaces", lambda: [("wlo1", "192.168.89.253", q_tv.ipaddress.ip_network("192.168.89.0/24"))])
+    monkeypatch.setattr(q_tv, "standby_tvs", lambda hosts, workers=64: [("192.168.89.9", "[TV] Samsung", "standby", "aa:bb:cc:dd:ee:ff")])
+    assert c._wake_candidate() is None   # another set at that address, and the sweep shows no TV with the label's MAC
+    monkeypatch.setattr(q_tv, "standby_tvs", lambda hosts, workers=64: [("192.168.89.9", "[TV] Samsung", "standby", "aa:bb:cc:dd:ee:ff"),
+                                                                     ("192.168.89.46", "85\" Crystal UHD", "standby", "20:15:DE:2C:84:86")])
+    assert c._wake_candidate() == ("192.168.89.46", "20:15:DE:2C:84:86")   # the labelled TV found by MAC at its new address
+    assert q_tv.name_to_mac("meeting room") == ""   # no registry here: a real TvCaster("meeting room") would get want_mac ""
 
 
 def test_wake_tv_gives_up_quietly_when_the_set_is_off(monkeypatch):

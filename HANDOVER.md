@@ -192,8 +192,24 @@ From `FINDINGS.md` §11 and the exhibition plan:
    Sygma's beta tuned on validation data).
 6. Ask Munsit whether an Egyptian Faseeh voice is coming; check the Munsit credit balance on app.munsit.com (the API
    does not report it).
+7. 2 Dec 2026: the brains now hold ALEX 2040 (presentation rows with slides) and the 52-row company profile; the TV clips the
+   robot needs are in `tv_media/alex|cube/` (204 MB), the rest in git-ignored `tv_media/_all/` (`FINDINGS.md` §10j, open points there).
 
 ---
+
+8. 5 Dec 2026: the 712 ceremony dialogue (17 scripted Q&A) is the first table of both brains; the answers are the
+   director's text verbatim and must not be edited without him. Pauses (`⏸`) and gesture markers (`[[gesture:...]]`)
+   work inside any answer; `tools/spoken_eval.py` is the spoken reliability bench (see FINDINGS §10k); run it after any
+   brain or matcher change: `python3 tools/spoken_eval.py --brain Q_Brain_Brief_Yanshee_ar.md --cases tools/cases_712.tsv
+   --voice voicetut:Hassan --noise 15`. Still untested on the real robot: the marker gestures' timing against the voice,
+   `bow`/`Hug`/`Victory` from the rest pose. `python3 scripts/build_brief_pdf.py` rebuilds the PDF brief.
+
+9. 6 Dec 2026: show mode = `--wake strict --panic-key esc` (FINDINGS §10l). The awards ceremony (q_awards.py, 52 clips in
+   tv_media/awards, arrow keys) and the clap gesture are built and unit-tested but NOT yet tried on the robot or a TV:
+   rehearse the finale clip volume on the TV, the clap with the robot held, and the cast-to-name timing (REVEAL_PAUSES).
+   The Q visual mark is our own design pending the director's. Awards media for the robot is ~45 MB (re-sync at start).
+   A final review pass fixed the Esc/busy-clock, worker crash, held-Esc, cut() race, laptop fallback, loose award
+   triggers and three face crops (FINDINGS §10m); run `python3 tools/spoken_eval.py ...` after any further keyword edit.
 
 ## 8. Git
 

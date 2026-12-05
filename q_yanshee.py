@@ -20,6 +20,12 @@ TV layer (on by default, --tv off to disable): at start Q looks for a TV on the 
 tv_media/ (e.g. welcome.mp4, or "welcome.mp4 loop"), or "stop". When that row answers, q_tv.py casts it to the TV
 over DLNA while Q speaks. See q_tv.py.
 
+Markers inside an answer: a cell may hold slide markers [[slide:alex/alex_p01.mp4]] (a file under tv_media/), pauses ⏸
+(⏸⏸ = a longer one) and gesture markers [[gesture:wave both]] (any cell q_gestures.parse_cell accepts). Q speaks the text
+segment by segment: a slide is cast and a gesture started when the voice reaches its marker, every ⏸ is a short silence
+(see split_segments() below and the README section "Presentations, pauses and gestures in an answer"). Saying "كفاية" /
+"خلاص" / "stop" while such an answer runs ends it (live_arabic_web.py).
+
 Laptop voice: if the Piper package is installed (pip install piper-tts) and a voice model sits in ./voices,
 answers are spoken with that natural voice; otherwise espeak is used; otherwise answers are only printed.
 On the robot (or with --ip) the robot's own TTS is used and this is ignored.
@@ -43,27 +49,103 @@ MAX_WORDS = 60  # about 25-30 seconds of speech
 # ---------------------------------------------------------------- knowledge (from the md)
 AR = re.compile(r"[\u0600-\u06ff]")
 NO_STRIP = {"الفين"}   # "الفين" is 2000 in speech ("سنة الفين"), not ال + فين (where)
+# Arabic punctuation sits inside the Arabic block, so the "keep letters and digits" regex below would leave it glued to
+# the word ("مين؟" is not "مين"): ، ؍ ؛ ؞ ؟ ٪ ٫ ٬ ٭ ۔ and the ornaments go first. The recognisers (Cohere above all) write
+# a ؟ after nearly every question and ، : . ... inside sentences.
+AR_PUNCT = re.compile(u"[\u060c\u060d\u061b\u061e\u061f\u066a-\u066d\u06d4\u06dd\u06de\u06e9\ufd3e\ufd3f]")
+# Brand names the recognisers sometimes write in Latin letters: one token each, both spellings match the same keyword.
+LATIN_NAMES = {"q": u"كيو", "cube": u"كيوب"}
+# Egyptian number words -> digits, so a keyword may carry the digits ("2027", "24") whatever the recogniser wrote
+# ("الفين وسبعة وعشرين", "اربعه وعشرين"). After the hamza/ة normalisation above, so "ألفين", "سبعة" are already "الفين", "سبعه".
+# "واحد" and "اتنين" alone stay words (one/someone, Monday); inside a compound or after "الفين" they count.
+NUM_UNITS = {u"واحد": 1, u"اتنين": 2, u"اثنين": 2, u"تلاته": 3, u"ثلاثه": 3, u"اربعه": 4, u"خمسه": 5, u"سته": 6, u"سبعه": 7,
+             u"تمانيه": 8, u"ثمانيه": 8, u"تسعه": 9}
+NUM_TEENS = {u"عشره": 10, u"حداشر": 11, u"احداشر": 11, u"اتناشر": 12, u"اطناشر": 12, u"اثناشر": 12, u"تلاتاشر": 13, u"ثلاثاشر": 13,
+             u"اربعتاشر": 14, u"خمستاشر": 15, u"ستاشر": 16, u"سبعتاشر": 17, u"تمنتاشر": 18, u"تسعتاشر": 19}
+NUM_TENS = {u"عشرين": 20, u"تلاتين": 30, u"ثلاثين": 30, u"اربعين": 40, u"خمسين": 50, u"ستين": 60, u"سبعين": 70, u"تمانين": 80,
+            u"ثمانين": 80, u"تسعين": 90}
+
+
+def _numword(w, table):
+    """The value of number word w in table, with or without a leading و ("وعشرين"); None when it is not one."""
+    if w in table:
+        return table[w]
+    if len(w) > 1 and w[0] == u"و" and w[1:] in table:
+        return table[w[1:]]
+    return None
+
+
+def _small_number(words, i, alone=True):
+    """A number below 100 spelt out at words[i]: (value, words used) or None. units + tens ("سبعه وعشرين", "سبعه و عشرين"),
+    a teen, tens, or (alone=False, after "الفين") a lone unit; a lone unit of 3..9 counts anywhere, "واحد"/"اتنين" only in
+    a compound."""
+    if i >= len(words):
+        return None
+    u = _numword(words[i], NUM_UNITS)
+    j = i + 2 if i + 1 < len(words) and words[i + 1] == u"و" else i + 1      # "و" said as its own word
+    if u is not None and j < len(words) and _numword(words[j], NUM_TENS) is not None:
+        return u + _numword(words[j], NUM_TENS), j + 1 - i
+    t = _numword(words[i], NUM_TEENS)
+    if t is not None:
+        return t, 1
+    t = _numword(words[i], NUM_TENS)
+    if t is not None:
+        return t, 1
+    if u is not None and (u >= 3 or not alone):
+        return u, 1
+    return None
+
+
+def number_words(words):
+    """Spelt-out numbers in a normalised word list -> digits: "الفين وسبعه وعشرين" -> "2027", "اربعه وعشرين" -> "24",
+    "خمسه" -> "5", "الفين" alone -> "2000"; a leading و on a number word is dropped with it ("وعشرين")."""
+    out, i = [], 0
+    while i < len(words):
+        w = words[i]
+        if w in (u"الفين", u"والفين"):
+            j = i + 2 if i + 1 < len(words) and words[i + 1] == u"و" else i + 1
+            n = _small_number(words, j, alone=False)
+            if n:
+                out.append(str(2000 + n[0]))
+                i = j + n[1]
+            else:
+                out.append("2000")
+                i += 1
+            continue
+        n = _small_number(words, i)
+        if n:
+            out.append(str(n[0]))
+            i += n[1]
+            continue
+        out.append(w)
+        i += 1
+    return out
 
 
 def norm(text):
-    """Make keywords and recognised speech comparable: lower-case, strip punctuation, drop an English plural 's',
-    and for Arabic: remove diacritics and tatweel, unify hamza/alef forms, ة->ه, ى->ي, Eastern->Western digits,
-    and strip a leading و/ف and the article ال from longer words ("والمكتب" -> "مكتب")."""
+    """Make keywords and recognised speech comparable: lower-case, strip punctuation (Latin and Arabic: ؟ ، ؛ ...), drop
+    an English plural 's', and for Arabic: remove diacritics and tatweel, unify hamza/alef forms, ة->ه, ى->ي,
+    Eastern->Western digits, spelt-out numbers -> digits (number_words()), a Latin "q"/"cube" -> كيو/كيوب, and strip a
+    leading و/ف and the article ال from longer words ("والمكتب" -> "مكتب")."""
     text = text.lower()
     text = re.sub(r"[\u064b-\u0652\u0640]", "", text)
+    text = AR_PUNCT.sub(" ", text)
     text = re.sub("[أإآ]", "ا", text).replace("ة", "ه").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي").replace("ء", "")
     for e, w in zip("٠١٢٣٤٥٦٧٨٩", "0123456789"):
         text = text.replace(e, w)
     text = re.sub(r"[^a-z0-9\u0600-\u06ff ]+", " ", text)
     words = []
-    for w in text.split():
+    for w in number_words(text.split()):
+        if not AR.match(w) and len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        w = LATIN_NAMES.get(w, w)
         if AR.match(w):
+            if len(w) > 5 and w.startswith("هات"):      # Cohere writes the future prefix هـ as "هات": هاتاخد -> هتاخد
+                w = "هت" + w[3:]
             if len(w) > 3 and w[0] in "وف":
                 w = w[1:]
             if len(w) > 4 and w.startswith("ال") and w not in NO_STRIP:
                 w = w[2:]
-        elif len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
-            w = w[:-1]
         words.append(w)
     return " " + " ".join(words) + " "
 
@@ -270,6 +352,8 @@ def phrase_score(slots, qs, exact=False):
         total += w
         best, where = 0.0, None
         for i, q in enumerate(qs):
+            if i in used:                  # each heard word serves one slot: "باي باي" needs two of them
+                continue
             for a in alts:
                 m = word_match(a, q)
                 if m > best:
@@ -325,12 +409,19 @@ def explain(question, rules):
     return [(sc, cov, title) for (sc, cov), title in out]
 
 
+def answer_text(r):
+    """A row's answer as best_answer() returns it: trimmed to MAX_WORDS, except an answer with markers (slides, pauses,
+    gestures), which is returned whole, markers included (split_segments() / strip_markers() take it apart; trim_words()
+    would count the markers as words and could cut one in half)."""
+    return r["answer"] if has_markers(r["answer"]) else trim_words(r["answer"])
+
+
 def best_answer(question, rules, fallback):
     qs = stems(question)
     # safety first: price / safety / project questions always go to the human-hand-off answer
     for r in rules:
         if r["guard"] and guard_hit(r, qs):
-            return r["title"], trim_words(r["answer"])
+            return r["title"], answer_text(r)
     best, best_key = None, None
     for r in rules:
         if r["guard"]:
@@ -339,7 +430,7 @@ def best_answer(question, rules, fallback):
         if key[0] >= MIN_SCORE and (best is None or key > best_key):
             best, best_key = r, key
     if best:
-        return best["title"], trim_words(best["answer"])
+        return best["title"], answer_text(best)
     return "(fallback)", fallback
 
 
@@ -413,8 +504,9 @@ def pc_speak(text):
         os.system('espeak "%s"' % text.replace('"', ""))
 
 
-def speak(text, yan):
-    print("Q:", text)
+def speak(text, yan, echo=True):
+    if echo:
+        print("Q:", text)
     text = for_speech(text)
     if yan is not None:
         for name in ("sync_do_tts", "start_voice_tts"):
@@ -534,8 +626,14 @@ def mic_listen(timeout=MIC_TIMEOUT):
 
 
 # ---------------------------------------------------------------- tests and main
+def is_arabic(rules, fallback):
+    """Is this an Arabic brain? Judged by the answers (the keywords of the English brain carry كيو/كيوب too, since norm()
+    maps a Latin q/cube to the Arabic spelling)."""
+    return bool(AR.search(fallback or "") or any(AR.search(r["answer"]) for r in rules))
+
+
 def selftest(rules, fallback):
-    arabic = any(AR.search(k) for r in rules for k in r["kws"])
+    arabic = is_arabic(rules, fallback)
     cases = [
         ("ازيك يا كيو", "Greeting"),
         ("انت مين", "Who is Q?"),
@@ -578,7 +676,7 @@ def selftest(rules, fallback):
         ("صباح النور", "Greeting"),
         ("اشوفك بعدين", "Closing"),
         ("التصميم بيتكلف كام", "Projects / prices / safety"),
-        ("مين عملاءكم", "Projects / prices / safety"),
+        ("مين عملاءكم", "Clients"),
         ("الشغل ده غالي", "Projects / prices / safety"),
         # room chatter: nothing the brain should answer (addressed_enough() answers any non-fallback match)
         ("هاتلي كوباية شاي لو سمحت", "(fallback)"),
@@ -630,24 +728,39 @@ def selftest(rules, fallback):
     for q, want in cases:
         got, ans = best_answer(q, rules, fallback)
         got = got.split(" · ")[0]
-        ok = got == want and len(ans.split()) <= MAX_WORDS
+        ok = got == want and (has_markers(ans) or len(ans.split()) <= MAX_WORDS)
         bad += 0 if ok else 1
         print("%-4s %-38s -> %-28s (%d words)" % ("OK" if ok else "FAIL", q, got, len(ans.split())))
     print("\n%d/%d passed" % (len(cases) - bad, len(cases)))
     return bad == 0
 
 
-# "Hey Q" / "يا كيو", including what the recognisers make of it ("ياكي و", "يا كيوب", "ياكيو", "ياكويو", "ياتيو", "يا قيو"),
-# and a bare "كيو" that is its own word (not "كيوب"). Works on the raw text, before norm(). After "يا": one consonant
-# (ك, ق or ت), up to four vowel letters, an optional ب, and then no further Arabic letter ("يا كابتن", "يا كمان" fail).
+# "Hey Q" / "يا كيو", including what the recognisers make of it ("ياكي و", "يا كيوب", "ياكيو", "ياكويو", "ياتيو", "يا تي",
+# "يا قيو"; "هي كيو", "هيكيو", "هاي كو يو" for "هاي كيو"), and a bare "كيو" that is its own word (not "كيوب"). Works on the
+# raw text, before norm(). "يا" must start a word (the end of "الإمكانيات" is not "يا ت"). After "يا": one consonant (ك, ق
+# or ت), up to four vowel letters (spaces between them allowed: "كو يو"), an optional ب, and then no further Arabic letter
+# ("يا كابتن", "يا كمان" fail). "هي" (also the pronoun) only before a plain كيو: "ايه هي كيوب" is a question about Cube.
+# Since 5 Dec 2026 (stage rehearsal, FINDINGS 10f/README "The wake word") the trigger words also include a Latin "q" on its
+# own ("q", "hey q", "يا q") and the robot's generic name: "روبوت", "يا روبوت", "الروبوت", "robot", "hey robot" (ROBOT). A
+# trigger word counts anywhere in the sentence (start, middle or end: "عرفنا بنفسك يا كيو"); wake_split() cuts it out.
 AR_LETTER = "[\u0621-\u063a\u0641-\u064a]"          # Arabic letters only (not ، ؟ or diacritics)
-WAKE = re.compile(r"\b(?:hey|hay|he|hi|hello|ok|okay)[ ,.!?-]*(?:q|queue|cue|kew)\b"
-                  r"|(?:يا|هاي|اهلا|أهلا|ya)\s*[كقت]\s*(?:[يىو]{1,4}ب?|ه)?(?!%s)"
-                  r"|(?<!%s)كيو(?!%s)" % (AR_LETTER, AR_LETTER, AR_LETTER), re.I)
+GREETINGS_EN = r"(?:hey|hay|he|hi|hello|ok|okay)[ ,.!?-]*"
+ROBOT = re.compile(r"\b(?:%s)?robots?\b"
+                   r"|(?<!%s)(?:(?:يا|هاي|اهلا|أهلا|ya)\s*)?[وف]?(?:ال)?روبوت(?!%s)" % (GREETINGS_EN, AR_LETTER, AR_LETTER), re.I)
+WAKE = re.compile(r"\b%s(?:q|queue|cue|kew)\b"
+                  r"|(?<!%s)(?:يا|ya)\s*q\b"
+                  r"|\bq\b"
+                  r"|%s"
+                  r"|(?<!%s)(?:يا|هاي|اهلا|أهلا|ya)\s*[كقت]ا?(?:\s*[يىو]){0,4}\s*ب?(?!%s)"
+                  r"|(?<!%s)(?:يا|هاي|اهلا|أهلا|ya)\s*[كقت]ه(?!%s)"
+                  r"|(?<!%s)هي\s*ك(?:\s*[يىو]){1,4}(?!%s)"
+                  r"|(?<!%s)كيو(?!%s)" % ((GREETINGS_EN, AR_LETTER, ROBOT.pattern) + (AR_LETTER,) * 8), re.I)
 WAKE_REPLY = {"ar": "أيوه، اتفضل.", "en": "Yes?"}
+VOCATIVES = (u"يا", "ya")          # left over next to a cut-out trigger ("كيو يا", "يا q"): not part of the question
 
 
-GREETING_WAKE = re.compile(r"^\s*(hi|hello|هاي|اهلا|أهلا)", re.I)
+GREETING_WAKE = re.compile(r"^\s*(hi|hello|هاي|هي|اهلا|أهلا)", re.I)
+GREETING_HEARD = {u"هي": u"هاي"}     # a recogniser's spelling of a greeting -> the one the brain's rows carry
 
 
 SPEECH_DROP = re.compile(u"[*_`#\u00ab\u00bb\"()\\[\\]<>|~^\u00b7\u2022]+")
@@ -666,6 +779,166 @@ def for_speech(text):
     return t.strip()
 
 
+# ---------------------------------------------------------------- markers inside one answer: slides, pauses, gestures
+# An answer cell may carry markers, so one row becomes a short talk with pictures on the TV and gestures at the right words:
+#   [[slide:alex/alex_p01.mp4]] أهلاً بكم في مشروع الإسكندرية. ⏸ المشروع ده بدأ سنة 2015. [[gesture:wave both]] ⏸⏸ وأنا كيو!
+# [[slide:FILE]] casts FILE (a path under tv_media/, forward slashes); [[gesture:CELL]] starts a gesture (CELL as in the
+# table's gesture column: wave both, bow, raise right, head left, Victory, talk, look, none; q_gestures.parse_cell) on top
+# of the row's own gesture plan; both apply to the text that follows them, up to the next marker (a "segment"). ⏸ (U+23F8,
+# the written script's pause sign) is a pause of PAUSE_S inside the voice, ⏸⏸ twice that. An answer with markers can be
+# cut short by a stop phrase (STOP_PHRASES) said while it runs; Q then says STOP_ACK.
+SLIDE = re.compile(r"\[\[\s*slide\s*:\s*([^\]]+?)\s*\]\]", re.I)
+GESTURE = re.compile(r"\[\[\s*gesture\s*:\s*([^\]]+?)\s*\]\]", re.I)
+MARKER = re.compile(r"\[\[\s*(slide|gesture)\s*:\s*([^\]]+?)\s*\]\]", re.I)
+PAUSE = u"⏸"
+PAUSE_RE = re.compile(u"⏸\ufe0f?")        # ⏸, with or without the emoji variation selector
+PAUSE_TAIL = re.compile(u"(?:\\s*⏸\ufe0f?)+\\s*$")   # pauses at the end of a segment's text
+PAUSE_S = 0.8                                   # seconds of silence for one ⏸ (⏸⏸ = 2 * PAUSE_S, and so on)
+SLIDE_GAP_S = 0.5                               # seconds between the end of a segment's voice and the next slide
+END_PUNCT = u".,;:!?،؛؟"         # . , ; : ! ? ، ؛ ؟
+STOP_PHRASES = (u"كفايه", u"بس كده", u"وقف", u"استوب", u"ستوب", u"خلاص", "stop", "enough")
+STOP_ACK = {"ar": u"تمام.", "en": "OK."}
+
+
+def is_presentation(answer):
+    """True when the answer has at least one [[slide:...]] marker (the page then shows "slide n of N")."""
+    return bool(SLIDE.search(answer or ""))
+
+
+def has_markers(answer):
+    """True when the answer holds anything that is not plain text to say in one go: a slide or gesture marker, or a ⏸.
+    Such an answer is spoken segment by segment (present_local() / live_arabic_web.present()); a plain one as before."""
+    answer = answer or ""
+    return bool(MARKER.search(answer) or PAUSE_RE.search(answer))
+
+
+def split_segments(answer):
+    """Answer -> [(slide or None, gesture or None, text), ...] in order: what to cast, what gesture to start, and the text
+    to say, for each stretch of the answer. Rules:
+      - text before the first marker is a segment with no slide and no gesture (left out when empty);
+      - a slide marker always starts a new segment (two slide markers in a row: a slide with nothing said);
+      - a gesture marker starts a new segment when text stands between it and the previous marker, else it joins the
+        segment being built ([[slide:a]] [[gesture:wave]] text is ONE segment; of two gesture markers in a row the later
+        one counts);
+      - ⏸ stay in the text (pause_pieces() takes them apart), but pauses right before a marker move to the start of the
+        next segment's text, so "... ⏸ [[gesture:wave both]] punchline" and "... [[gesture:wave both]] ⏸ punchline" both
+        start the gesture, keep the silence, then say the punchline (pause_pieces() drops pauses after the last piece).
+    A plain answer gives [(None, None, answer)]."""
+    segments, pos, slide, gesture = [], 0, None, None
+    answer = answer or ""
+    for m in MARKER.finditer(answer):
+        text = answer[pos:m.start()].strip()
+        kind, value = m.group(1).lower(), m.group(2).strip()
+        if text or (kind == "slide" and slide is not None):
+            segments.append((slide, gesture, text))
+            slide, gesture = None, None
+        if kind == "slide":
+            slide = value.replace("\\", "/").strip("/")
+        else:
+            gesture = value
+        pos = m.end()
+    tail = answer[pos:].strip()
+    if tail or slide is not None or gesture is not None:
+        segments.append((slide, gesture, tail))
+    for i in range(len(segments) - 1):               # pauses before a marker belong to the text after it
+        m = PAUSE_TAIL.search(segments[i][2])
+        if m:
+            s, g, t = segments[i]
+            s2, g2, t2 = segments[i + 1]
+            segments[i] = (s, g, t[:m.start()].rstrip())
+            segments[i + 1] = (s2, g2, (m.group(0).strip() + " " + t2).strip())
+    return [seg for seg in segments if seg[0] is not None or seg[1] is not None or seg[2]]
+
+
+def split_presentation(answer):
+    """split_segments() without the gestures: [(slide or None, text), ...], for callers that only cast slides."""
+    return [(slide, text) for slide, _, text in split_segments(answer)]
+
+
+def pause_pieces(text):
+    """Segment text -> [(pauses, piece), ...]: the pieces spoken one after another and how many ⏸ stand before each
+    (0 when none, so pauses * PAUSE_S of silence first; ⏸⏸ gives 2). A ⏸ at the start of the text counts (silence before
+    the first piece), "" pieces are dropped and their pauses carried on, pauses after the last piece are dropped."""
+    out, n = [], 0
+    for i, p in enumerate(PAUSE_RE.split(text or "")):
+        if i:
+            n += 1
+        p = p.strip()
+        if p:
+            out.append((n, p))
+            n = 0
+    return out
+
+
+def split_pauses(text):
+    """Segment text -> the pieces spoken one after another, without the pause counts (see pause_pieces())."""
+    return [p for _, p in pause_pieces(text)]
+
+
+def strip_markers(answer):
+    """The plain text for the page and the logs: slide and gesture markers removed, each run of ⏸ a comma (Arabic ، after
+    Arabic text) unless the text before it already ends in punctuation, spaces collapsed. for_speech() then reads it
+    naturally."""
+    pieces = [p.strip() for p in PAUSE_RE.split(MARKER.sub(" ", answer or ""))]
+    out = []
+    for i, p in enumerate(pieces):
+        if not p:
+            continue
+        if i < len(pieces) - 1 and p[-1] not in END_PUNCT and any(x.strip() for x in pieces[i + 1:]):
+            p += u"،" if AR.search(p[-20:]) else ","
+        out.append(p)
+    t = re.sub(u"[ \\t]+", " ", " ".join(out))
+    return re.sub(u" +([.,،])", u"\\1", t).strip()
+
+
+def is_stop_phrase(text):
+    """Does the sentence contain one of STOP_PHRASES (by stems, so "كفاية يا كيو", "خلاص كده", "stop it" count)?
+    Consulted while a presentation runs and, in the live pipeline, whenever Q is speaking (its busy gate)."""
+    qs = stems(text)
+    for phrase in STOP_PHRASES:
+        ps = stems(phrase)
+        n = len(ps)
+        if n and any(qs[i:i + n] == ps for i in range(len(qs) - n + 1)):
+            return True
+    return False
+
+
+def present_local(answer, yan, tv=None, pause=PAUSE_S, gap=SLIDE_GAP_S, gestures=None, title="", cell=""):
+    """The robot loop, --text and --mic: say an answer with markers segment by segment. The plain text is printed once;
+    each slide goes to the TV (when the TV layer is on) just before its text, each gesture marker is printed as
+    "[gesture: wave both]" and, when a gesture layer is given (q_gestures.Gestures, the robot's REST API), started right
+    there in the background with the row's title and gesture cell (q_gestures.plan); each ⏸ is a pause. Blocking, as
+    speak() is; when the last segment has been said the gesture layer is told to stop (arms down). With --voice none
+    (silent typed test) the pauses are skipped."""
+    print("Q:", strip_markers(answer))
+    silent = yan is None and _piper.get("mute")
+    segments = split_segments(answer)
+    for i, (slide, gesture, text) in enumerate(segments):
+        if i and slide and not silent:
+            time.sleep(gap)
+        if slide and tv is not None:
+            from q_tv import parse_action
+            note = tv.act(parse_action(slide))
+            if note:
+                print(note)
+        if gesture is not None:
+            print("[gesture: %s]" % gesture)
+            if gestures is not None:
+                rest = strip_markers(" ".join(t for _, _, t in segments[i:]))   # what is still to be said paces a talk/look
+                try:
+                    note = gestures.act(title, rest, cell, marker=gesture)
+                except Exception as e:                            # the voice must not stop for a gesture
+                    note = "gesture marker failed: %s" % e
+                if note:
+                    print(note)
+        for pauses, part in pause_pieces(text):
+            if pauses and not silent:
+                time.sleep(pause * pauses)
+            speak(part, yan, echo=False)
+    if gestures is not None:
+        gestures.stop()
+
+
 def addressed_enough(addressed, question, rules, fallback):
     """The wake-word gate, softened: a sentence that matches one of the brain's own rows (not the fallback) is for Q
     even without "يا كيو" in it, so a visitor who asks a real question is answered; only sentences the brain has no
@@ -676,17 +949,41 @@ def addressed_enough(addressed, question, rules, fallback):
     return title != "(fallback)"
 
 
+def has_trigger(text):
+    """Does the sentence contain a trigger word (WAKE: "يا كيو", "كيو", "q", "روبوت", "robot", ...), anywhere in it?"""
+    return WAKE.search(text) is not None
+
+
+def content_words(text, drop_wake=True):
+    """The content words of a sentence: not question words (QWORDS), not function words (STOP, by stem) and, unless
+    drop_wake is False, not the trigger word either. "يا كيو في شهر ابريل" -> ["شهر", "ابريل"]; "يا كيو مكتبكم فين" ->
+    ["مكتبكم"]. The live pipeline's fragment rule and repeat guard count them (live_arabic_web.on_sentence)."""
+    if drop_wake:
+        text = WAKE.sub(" ", text)
+    return [w for w in norm(text).split() if w not in STOP and w not in QWORDS and stem(w) not in STOP_STEMS]
+
+
 def wake_split(text):
     """Was Q addressed? -> (True, the rest of the sentence) or (False, text). "يا كيو" alone gives (True, "").
     A wake word that is itself a greeting ("هاي كيو", "hello Q") keeps the greeting, so Q greets back (and the
-    greeting's TV action runs) instead of only saying "yes?"."""
+    greeting's TV action runs) instead of only saying "yes?". When what remains is only question words ("مين كيو",
+    "كيو مين", "يا كيو ايه") the whole sentence is kept: Q itself is what is asked about ("Who is Q?" row). The same
+    for the robot's generic name ("انت روبوت", "are you a robot": the "Who is Q?" row has those keywords, so the whole
+    sentence is matched). A vocative left next to the trigger ("كيو يا", "يا q") is not part of the question."""
     m = WAKE.search(text)
     if not m:
         return False, text
-    rest = (text[:m.start()] + " " + text[m.end():]).strip(" ,.!?-،؟")
+    words = (text[:m.start()] + " " + text[m.end():]).strip(" ,.!?-،؟").split()
+    while words and words[0].strip(" ,.!?-،؟").lower() in VOCATIVES:
+        words.pop(0)
+    while words and words[-1].strip(" ,.!?-،؟").lower() in VOCATIVES:
+        words.pop()
+    rest = " ".join(words).strip(" ,.!?-،؟")
     g = GREETING_WAKE.match(m.group(0))
     if not rest and g:
-        rest = g.group(1)
+        rest = GREETING_HEARD.get(g.group(1), g.group(1))
+    elif rest and (ROBOT.match(m.group(0)) or all(w in QWORDS for w in norm(rest).split())):
+        rest = text.strip(" ,.!?-،؟")
     return True, rest
 
 
@@ -712,12 +1009,14 @@ def main():
     ap.add_argument("--tv-wake", default="on", choices=["on", "off"], help="wake the TV from standby when a reply first needs it (default on)")
     ap.add_argument("--tv-off-after", type=float, default=90, help="switch the TV off after this many seconds with no TV action and nothing playing, "
                     "and at exit (power key, only when the TV is on); 0 = never (default %(default)s)")
+    ap.add_argument("--gesture", default="auto", help="robot for the [[gesture:...]] markers inside answers (q_gestures.py, REST port 9090): "
+                    "auto (default: the robot Q speaks through, --ip or this robot itself), an IP[:port], or off")
     a = ap.parse_args()
 
     if not os.path.exists(a.md):
         sys.exit("Cannot find the md file: %s  (copy Q_Brain_Brief_Yanshee.md next to this script)" % a.md)
     rules, fallback = load_brain(a.md, internal=a.internal)
-    arabic = any(AR.search(k) for r in rules for k in r["kws"])
+    arabic = is_arabic(rules, fallback)
     print("Loaded %d answers from %s%s%s" % (len(rules), os.path.basename(a.md), " (+internal)" if a.internal else "", " [Arabic]" if arabic else ""))
     if arabic and a.voice == DEFAULT_VOICE and os.path.exists(os.path.join(VOICES_DIR, "ar_JO-kareem-medium.onnx")):
         a.voice = "ar_JO-kareem-medium"
@@ -753,6 +1052,13 @@ def main():
         except OSError as e:
             print("WARNING: TV layer off, cannot serve files on port %d: %s. Q keeps running without the TV." % (a.tv_port, e))
 
+    gestures = None
+    gesture_at = (a.ip or "127.0.0.1") if a.gesture.lower() == "auto" else a.gesture
+    if yan is not None and a.gesture.lower() != "off":   # gesture markers inside answers move the robot (q_gestures.py)
+        from q_gestures import Gestures
+        gestures = Gestures().start(gesture_at)
+        print("Gesture layer: the robot at %s moves at the [[gesture:...]] markers (--gesture off to disable)" % gesture_at)
+
     speak("كيو جاهز. اسألني عن كيوب للاستشارات." if arabic else "Q is online. Ask me about Cube Consultants.", yan)
     while True:
         try:
@@ -776,11 +1082,14 @@ def main():
         if a.text:
             top = explain(heard, rules)[:1]
             print("[matched: %s%s]" % (title, "  score %.2f" % top[0][0] if top and title != "(fallback)" and not title.startswith("Projects") and "المشاريع" not in title else ""))
-        if tv is not None:                 # the TV starts with the voice, not after it
-            note = tv.act(parse_action(tv_cell(title, rules)))
+        if tv is not None and not is_presentation(answer):   # the TV starts with the voice, not after it (a presentation's
+            note = tv.act(parse_action(tv_cell(title, rules)))  # slides are its TV actions: the TV column is not used)
             if note:
                 print(note)
-        speak(answer, yan)
+        if has_markers(answer):            # slides, pauses or gestures inside the answer: segment by segment
+            present_local(answer, yan, tv, gestures=gestures, title=title, cell=gesture_cell(title, rules))
+        else:
+            speak(answer, yan)
 
 
 if __name__ == "__main__":

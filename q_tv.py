@@ -86,7 +86,8 @@ SKIP_IF = ("lo", "docker", "br-", "veth", "virbr", "tailscale", "tun", "tap", "w
 
 
 def parse_action(cell):
-    """Table cell -> None, {"stop": True}, {"off": True} or {"file": name, "loop": bool}."""
+    """Table cell -> None, {"stop": True}, {"off": True} or {"file": name, "loop": bool}. The file is a name in
+    tv_media/ or a relative path inside it ("alex/alex_p05.mp4"; backslashes become slashes, see media_name())."""
     cell = (cell or "").strip().strip("`")
     if not cell or cell in ("-", "—", "–"):
         return None
@@ -95,7 +96,25 @@ def parse_action(cell):
         return {"stop": True}
     if words[0].lower() == "off":
         return {"off": True}
-    return {"file": words[0], "loop": any(w.lower() == "loop" for w in words[1:])}
+    return {"file": media_name(words[0]) or words[0], "loop": any(w.lower() == "loop" for w in words[1:])}
+
+
+def media_name(file):
+    """A cell's file -> its path relative to the media folder with forward slashes ("alex/alex_p05.mp4"), or None when
+    it is empty or would leave the folder (absolute, or with ".." in it)."""
+    file = (file or "").strip()
+    if not file or file.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", file):
+        return None
+    parts = [p for p in re.split(r"[\\/]+", file) if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def media_path(media_dir, name):
+    """The local file for a media_name() under media_dir (None for a bad name)."""
+    name = media_name(name)
+    return os.path.join(media_dir, *name.split("/")) if name else None
 
 
 # ================================================================ discovery
@@ -368,6 +387,71 @@ def save_token(ip, token):
     with open(token_path(ip), "w") as f:
         f.write(token + "\n")
     return token_path(ip)
+
+
+# ------------------------------------------------------------------ named TVs
+# Several identical sets report the same friendly name ("85\" Crystal UHD"), so a TV is given a
+# label (e.g. "meeting room") that maps to its MAC, which is stable across DHCP address changes.
+# --tv "meeting room" then finds that TV by its MAC wherever it is. Registry: ~/.cache/q_tv/tv_names.json
+NAMES_FILE = os.path.join(TOKEN_DIR, "tv_names.json")
+
+
+def _norm_name(name):
+    return re.sub(r"\s+", " ", (name or "").strip().lower())
+
+
+def load_names():
+    try:
+        with open(NAMES_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_name(label, mac, model=""):
+    """Record label -> MAC (and model) so --tv <label> selects this TV. Returns the file path."""
+    names = load_names()
+    names[_norm_name(label)] = {"label": (label or "").strip(), "mac": (mac or "").lower(), "model": model or ""}
+    try:
+        os.makedirs(TOKEN_DIR, exist_ok=True)
+        with open(NAMES_FILE, "w") as f:
+            json.dump(names, f, indent=1)
+    except Exception:
+        pass
+    return NAMES_FILE
+
+
+def name_to_mac(target):
+    """The MAC of the saved TV named `target` (lowercase), or '' when `target` is not a saved name."""
+    rec = load_names().get(_norm_name(target))
+    return (rec or {}).get("mac", "")
+
+
+def tv_mac(ip, timeout=2):
+    """The TV's MAC: from its remote API (wifiMac, answered even in standby), else the neighbour table."""
+    d = (samsung_api(ip, timeout) or {}).get("device") or {}
+    m = (d.get("wifiMac") or "").lower()
+    return m or mac_of(ip)
+
+
+def resolve_tv_ip(target):
+    """The current IP for a --tv value: the IP itself, a saved label's TV (found by its MAC on the LAN), or ''."""
+    if is_ip(target):
+        return target
+    mac = name_to_mac(target)
+    if not mac:
+        return ""
+    last = load_last() or {}
+    if (last.get("mac", "") or "").lower() == mac and last.get("ip") and \
+            (tcp_open(last["ip"], 8001, 0.6) or tcp_open(last["ip"], 9197, 0.6)):
+        return last["ip"]
+    hosts = []
+    for _n, own, net in lan_interfaces():
+        hosts += sweep_hosts(own, net)
+    for ip, _name, _power, m in standby_tvs(hosts):
+        if (m or "").lower() == mac:
+            return ip
+    return ""
 
 
 def _ws_frame(payload, opcode=0x1):
@@ -653,9 +737,9 @@ def _handler(media_dir):
 
         def _serve(self, head):
             name = urllib.request.unquote(self.path.split("?")[0].lstrip("/"))
-            path = os.path.join(media_dir, os.path.basename(name))      # only files directly inside media_dir
-            mime = MIME.get(os.path.splitext(path)[1].lower())
-            if not mime or not os.path.isfile(path):
+            path = media_path(media_dir, name)                          # only files inside media_dir (subfolders allowed, no "..")
+            mime = MIME.get(os.path.splitext(path or "")[1].lower())
+            if not path or not mime or not os.path.isfile(path):
                 self.send_response(404)
                 self.end_headers()
                 return
@@ -697,10 +781,12 @@ class TvCaster(object):
     act() returns at once, and without a TV it only says so."""
 
     PENDING_S = 120.0  # an action asked while no TV was connected is run when one is found within this long
+    want_mac = ""      # class default: no saved-label selection (what name_to_mac returns when --tv is not a label)
 
     def __init__(self, tv="auto", media_dir="tv_media", port=DEFAULT_PORT, cooldown=20.0, rescan=30.0, log=print,
                  on_state=None, wake=True, off_after=0.0, tick=5.0):
         self.target = (tv or "auto").strip()
+        self.want_mac = name_to_mac(self.target)   # set when --tv is a saved TV label: select that TV by its MAC
         self.wake_tv = wake  # wake a TV in standby (the last one used, or --tv IP) when a reply needs it; never at start
         self.woke_at = 0.0
         self.media_dir = os.path.abspath(media_dir)
@@ -729,6 +815,11 @@ class TvCaster(object):
     def _pick(self, devs):
         if not devs:
             return None
+        if self.want_mac:                       # --tv is a saved label: the TV with that MAC, nothing else
+            for d in devs:
+                if tv_mac(d["ip"]) == self.want_mac:
+                    return d
+            return None
         if self.target not in ("auto", ""):
             for d in devs:
                 if d["ip"] == self.target or self.target.lower() in d["name"].lower():
@@ -746,7 +837,10 @@ class TvCaster(object):
         if is_ip(self.target):
             quick = ["http://%s:%d%s" % (self.target, p, path) for p, path in KNOWN_RENDERERS]
         last = load_last()
-        if last and (self.target in ("auto", "", last.get("ip")) or self.target.lower() in last.get("name", "").lower()):
+        if last and self.want_mac:              # saved label: quick-reconnect only if the remembered TV is that one
+            if (last.get("mac", "") or "").lower() == self.want_mac:
+                quick.insert(0, last["location"])
+        elif last and (self.target in ("auto", "", last.get("ip")) or self.target.lower() in last.get("name", "").lower()):
             quick.insert(0, last["location"])
         for loc in quick:
             d = describe(loc, timeout=2)
@@ -761,6 +855,17 @@ class TvCaster(object):
         """(ip, mac) of the TV worth waking: the --tv IP, the TV used last time (if it fits --tv), else a Samsung TV
         in standby found on the LAN by its remote-control port (the TV's address may have changed); else None."""
         last = load_last() or {}
+        if self.want_mac:                       # saved label: the standby TV whose MAC matches, wherever it is
+            if (last.get("mac", "") or "").lower() == self.want_mac and (tcp_open(last["ip"], 8001, 0.6) or tcp_open(last["ip"], 9197, 0.6)):
+                return last["ip"], last.get("mac", "")
+            hosts = []
+            for _name, own, net in lan_interfaces():
+                hosts += sweep_hosts(own, net)
+            for ip, name, power, mac in standby_tvs(hosts):
+                if (mac or "").lower() == self.want_mac:
+                    self.log("tv: '%s' (%s) found by MAC, power state %s" % (self.target, ip, power))
+                    return ip, mac
+            return None
         if is_ip(self.target):
             return self.target, (last.get("mac", "") if last.get("ip") == self.target else "")
         fits = lambda name: self.target in ("auto", "") or self.target.lower() in (name or "").lower()
@@ -785,7 +890,22 @@ class TvCaster(object):
         token = samsung_pair(ip)
         if not token:
             return "tv: pairing with %s failed (TV on? approve '%s' on its screen within a minute)" % (ip, WAKE_NAME)
-        return "tv: paired with %s; token saved in %s (Q can now wake it from standby)" % (ip, save_token(ip, token))
+        saved = save_token(ip, token)
+        # Make the TV you just paired the one Q uses from now on, so it no longer sticks to a
+        # previously-used TV when several identical sets are on the network.
+        dev = None
+        for p, path in KNOWN_RENDERERS:
+            dev = describe("http://%s:%d%s" % (ip, p, path), timeout=3)
+            if dev:
+                break
+        if not dev:   # renderer port briefly closed: build a minimal record (Samsung's control URL is fixed)
+            d = (samsung_api(ip) or {}).get("device") or {}
+            dev = {"name": html.unescape(d.get("name") or d.get("modelName") or "Samsung TV"),
+                   "model": d.get("modelName", ""), "maker": "Samsung Electronics", "category": "", "ip": ip,
+                   "location": "http://%s:9197/dmr" % ip,
+                   "control": "http://%s:9197/upnp/control/AVTransport1" % ip}
+        save_last(dev)
+        return "tv: paired with %s; token saved in %s; it is now the TV Q uses" % (ip, saved)
 
     def _connector(self):
         warned = False
@@ -919,10 +1039,12 @@ class TvCaster(object):
                 return "tv: no TV connected (%s)" % self.status
             threading.Thread(target=self._run, args=("stop", None), daemon=True).start()
             return "tv: stop"
-        name = os.path.basename(action["file"])
+        name = media_name(action["file"])
+        if not name:
+            return "tv: bad file name %r (a name or a relative path inside %s)" % (action["file"], self.media_dir)
         if os.path.splitext(name)[1].lower() not in MIME:
             return "tv: unsupported file type %s" % name
-        if not os.path.isfile(os.path.join(self.media_dir, name)):
+        if not os.path.isfile(media_path(self.media_dir, name)):
             return "tv: missing %s in %s" % (name, self.media_dir)
         if self.dev is None:
             with self.lock:   # queued: the connector finds (and wakes, if a TV in standby is known) the TV and casts it
@@ -1090,22 +1212,38 @@ class RobotTvCaster(object):
     def start(self):
         """Copy q_tv.py and the media to the robot (only what changed). Raises RuntimeError when the robot cannot be
         reached, so the caller can fall back to casting from the laptop."""
-        try:
-            self._sync()
-        except Exception as e:
-            raise RuntimeError("cannot prepare the robot %s for the TV: %s" % (self.host, e))
+        last = None
+        for attempt in range(3):                      # a freshly booted Pi answers its first ssh handshake slowly
+            try:
+                self._sync()
+                last = None
+                break
+            except Exception as e:
+                last = e
+                if attempt < 2:
+                    self.log("tv: the robot %s does not answer ssh yet (try %d/3), retrying" % (self.host, attempt + 1))
+                    time.sleep(3)
+        if last is not None:
+            raise RuntimeError("cannot prepare the robot %s for the TV: %s" % (self.host, last))
         if self.off_after > 0:
             threading.Thread(target=self._idler, daemon=True).start()
         self.on_state(True, self.status)
         return self
 
     def _sync(self):
-        files = [(self.local_script, self.script)]
-        for n in sorted(os.listdir(self.media_dir)):
-            if os.path.splitext(n)[1].lower() in MIME and os.path.isfile(os.path.join(self.media_dir, n)):
-                files.append((os.path.join(self.media_dir, n), self.media + "/" + n))
-        rc, out, err = self._sh("mkdir -p %s %s/.cache/q_tv && md5sum %s %s/* 2>/dev/null; true"
-                                % (self.media, self.home, self.script, self.media))
+        files, subdirs = [(self.local_script, self.script)], []
+        for folder, dirs, names in os.walk(self.media_dir):        # tv_media/ and its subfolders ("alex/alex_p05.mp4")
+            dirs[:] = sorted(d for d in dirs if not d.startswith(("_", ".")))   # _extracted/, .cache/: work folders, not media
+            rel = os.path.relpath(folder, self.media_dir).replace(os.sep, "/")
+            rel = "" if rel == "." else rel + "/"
+            if rel:
+                subdirs.append(self.media + "/" + rel.rstrip("/"))
+            for n in sorted(names):
+                if os.path.splitext(n)[1].lower() in MIME and os.path.isfile(os.path.join(folder, n)):
+                    files.append((os.path.join(folder, n), self.media + "/" + rel + n))
+        rc, out, err = self._sh("mkdir -p %s %s/.cache/q_tv%s && md5sum %s %s/*%s 2>/dev/null; true"
+                                % (self.media, self.home, "".join(" " + shlex.quote(d) for d in subdirs), self.script, self.media,
+                                   "".join(" " + shlex.quote(d) + "/*" for d in subdirs)), timeout=120)   # 200 MB on a Pi 3: ~20 s
         if rc != 0:
             raise RuntimeError(err.strip()[-200:] or "ssh failed (%d)" % rc)
         have = {}
@@ -1123,9 +1261,13 @@ class RobotTvCaster(object):
                 raise RuntimeError("copying %s: %s" % (os.path.basename(local), err.strip()[-200:] or rc))
             self.copied.append(os.path.basename(local))
         last = load_last()
-        if last and last.get("ip"):   # the laptop's memory of the TV, so the robot's first cast skips the full scan when the TV is on
-            self._sh("[ -e %s/.cache/q_tv/last_tv.json ] || cat > %s/.cache/q_tv/last_tv.json" % (self.home, self.home),
+        if last and last.get("ip"):   # keep the robot's memory of the TV in step with the laptop's, so it does
+            self._sh("mkdir -p %s/.cache/q_tv && cat > %s/.cache/q_tv/last_tv.json" % (self.home, self.home),  # not stick to an old TV
                      input=json.dumps(last).encode("utf-8"))
+        names = load_names()
+        if names:                     # the TV-label registry, so --tv "meeting room" resolves on the robot as well
+            self._sh("mkdir -p %s/.cache/q_tv && cat > %s/.cache/q_tv/tv_names.json" % (self.home, self.home),
+                     input=json.dumps(names).encode("utf-8"))
         self.log("TV layer (robot): %s has q_tv.py and %d media file(s)%s" % (
             self.host, len(files) - 1, ("; copied " + ", ".join(self.copied)) if self.copied else " (unchanged)"))
 
@@ -1147,10 +1289,12 @@ class RobotTvCaster(object):
             self.gen += 1
             threading.Thread(target=self._stop, daemon=True).start()
             return "tv (robot): stop"
-        name = os.path.basename(action["file"])
+        name = media_name(action["file"])
+        if not name:
+            return "tv (robot): bad file name %r (a name or a relative path inside %s)" % (action["file"], self.media_dir)
         if os.path.splitext(name)[1].lower() not in MIME:
             return "tv (robot): unsupported file type %s" % name
-        if not os.path.isfile(os.path.join(self.media_dir, name)):
+        if not os.path.isfile(media_path(self.media_dir, name)):
             return "tv (robot): missing %s in %s" % (name, self.media_dir)
         with self.lock:
             if name == self.current and time.time() - self.pushed_at < self.cooldown:
@@ -1268,30 +1412,55 @@ def main():
                     "the prompt on its screen): afterwards Q wakes it from standby")
     ap.add_argument("--wake", action="store_true", help="only wake the TV (--tv IP, or the last TV used) and report")
     ap.add_argument("--no-wake", action="store_true", help="never try to wake a TV in standby")
-    ap.add_argument("--tv", default="auto", help="auto (default), an IP, or part of the TV's name")
+    ap.add_argument("--tv", default="auto", help="auto (default), an IP, a saved label (--name), or part of the TV's name")
+    ap.add_argument("--name", default="", help='label for this TV, e.g. "meeting room"; with --pair it is saved, so later --tv "meeting room" picks it')
+    ap.add_argument("--names", action="store_true", help="list the saved TV labels")
     ap.add_argument("--tv-media", default=None, help="folder with the media (default: the file's own folder, else ./tv_media)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     a = ap.parse_args()
-    if a.pair or a.wake:
+    if a.names:
+        names = load_names()
+        if not names:
+            print('no TV labels yet. Give one when pairing: --pair --tv IP --name "meeting room"')
+        for rec in sorted(names.values(), key=lambda r: r.get("label", "").lower()):
+            print("  %-22s %s  %s" % (rec.get("label", "?"), rec.get("mac", "?"), rec.get("model", "")))
+        return
+    if a.pair or a.wake or (a.name and not a.action):
         last = load_last() or {}
-        ip = a.tv if is_ip(a.tv) else last.get("ip")
+        ip = resolve_tv_ip(a.tv) or (last.get("ip") if a.tv in ("auto", "") else "")
         if not ip:
-            print("no TV known yet: give --tv IP, or run once with the TV on so it is remembered")
+            print("no TV found for --tv %r: give --tv IP, label it, or run once with the TV on" % a.tv)
             return
         if a.pair:
             token = samsung_pair(ip)
-            print("paired with %s; token saved in %s" % (ip, save_token(ip, token)) if token else
-                  "pairing with %s failed: TV on? approve '%s' on its screen within a minute" % (ip, WAKE_NAME))
-        else:
+            if not token:
+                print("pairing with %s failed: TV on? approve '%s' on its screen within a minute" % (ip, WAKE_NAME))
+                return
+            msg = "paired with %s; token saved in %s" % (ip, save_token(ip, token))
+            if a.name:
+                d = (samsung_api(ip) or {}).get("device") or {}
+                save_name(a.name, tv_mac(ip), d.get("modelName", ""))
+                msg += '; labelled "%s" (now: --tv "%s")' % (a.name, a.name)
+            print(msg)
+        elif a.wake:
             ok = wake_tv(ip, last.get("mac", "") if last.get("ip") == ip else "", print)
             print("TV %s is %s" % (ip, "on" if ok else "not answering (off at the wall, not paired, or another network)"))
+        else:   # --name alone: label an existing TV without re-pairing
+            d = (samsung_api(ip) or {}).get("device") or {}
+            save_name(a.name, tv_mac(ip), d.get("modelName", ""))
+            print('labelled %s as "%s" (now: --tv "%s")' % (ip, a.name, a.name))
         return
     if a.scan or not a.action:
         t = time.time()
         devs = discover(print)
+        labels = {}
+        for rec in load_names().values():
+            labels[(rec.get("mac") or "").lower()] = rec.get("label", "")
         print("%d renderer(s) in %.1f s:" % (len(devs), time.time() - t))
         for d in devs:
-            print("  %-28s %-15s %s %s   %s" % (d["name"], d["ip"], d["maker"], d["model"], d["control"]))
+            label = labels.get(tv_mac(d["ip"]), "")
+            print("  %-22s %-15s %s %s%s" % (d["name"], d["ip"], d["maker"], d["model"],
+                                             ('   label: "%s"' % label) if label else ""))
         return
     act = parse_action(a.action)
     last = load_last() or {}
@@ -1307,10 +1476,10 @@ def main():
         print("TV %s is off; nothing to stop" % known_ip)
         return
     media = a.tv_media
-    if act and act.get("file"):
-        if os.path.dirname(act["file"]) and not media:
-            media = os.path.dirname(os.path.abspath(act["file"]))
+    if act and act.get("file") and not media and os.path.dirname(a.action.split()[0]):
+        media = os.path.dirname(os.path.abspath(a.action.split()[0]))   # a path on this machine: serve it from its own folder
         act["file"] = os.path.basename(act["file"])
+    # with --tv-media (the robot's casts) the name may be a relative path inside it, "alex/alex_p05.mp4": kept as it is
     media = media or os.path.join(os.path.dirname(os.path.abspath(__file__)), "tv_media")
     is_file = bool(act and act.get("file"))
     c = TvCaster(a.tv, media, port=a.port, cooldown=0, rescan=5, wake=not a.no_wake and is_file, off_after=0).start()

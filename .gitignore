@@ -16,3 +16,12 @@ dump/
 .vscode/
 # worktrees of helper agents
 .claude/
+# TV media: the robot sync (q_tv.py) skips folders starting with "_"; _all/ keeps the unreferenced deck pages and all the
+# page stills (hundreds of MB). Page PNGs are rebuilt by scripts/build_tv_media.py; only the two old stills stay tracked.
+tv_media/_all/
+tv_media/**/*.png
+!tv_media/welcome.png
+!tv_media/founder.png
+
+.agent_progress/
+tv_media/awards/_build/

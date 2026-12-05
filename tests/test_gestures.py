@@ -19,7 +19,8 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import q_gestures  # noqa: E402
-from q_gestures import ALLOWED, ARMS, REST_POSE, Gestures, parse_cell, plan, row_kind  # noqa: E402
+from q_gestures import (ALLOWED, ARMS, CLAP_APART, CLAP_DOWN, CLAP_LOWERING, CLAP_MS, CLAP_RAISE_MS, CLAP_RAISED,  # noqa: E402
+                        CLAP_TOGETHER, CLAPS_PER_BURST, REST_MS, REST_POSE, Gestures, parse_cell, plan, row_kind)
 
 def _find_fake():
     """../yanshee_sim/tests/fake_robot.py from this repo (or from a worktree inside it), unless FAKE_ROBOT says where."""
@@ -188,6 +189,177 @@ def test_motion_body_has_no_empty_direction():
     assert sent[2]["motion"] == {"name": "Hug", "speed": "normal", "repeat": 1}
     assert sent[3]["operation"] == "stop" and "direction" not in sent[3]["motion"]
     assert all("direction" not in b["motion"] or b["motion"]["direction"] for b in sent)
+
+
+# ---------------------------------------------------------------- the clap (awards ceremony)
+CLAP_FRAMES = (CLAP_RAISED, CLAP_TOGETHER, CLAP_APART, CLAP_RAISED, CLAP_LOWERING)
+ARM_REST = {n: REST_POSE[n] for n in ARMS}
+
+
+def test_clap_cell_grammar_and_plan():
+    for cell in ("clap", "Clap", "applaud", "تصفيق", "`clap`"):
+        assert parse_cell(cell) == {"plan": "clap", "repeat": 1}, cell
+    assert parse_cell("clap x2") == {"plan": "clap", "repeat": 2} and parse_cell("تصفيق x3") == {"plan": "clap", "repeat": 3}
+    assert parse_cell("clap x9") == {"plan": "clap", "repeat": 5}                     # capped like the built-ins
+    assert parse_cell("look") == {"plan": "look"} and parse_cell("talk") == {"plan": "talk"}  # unchanged shape
+    label, steps, note = plan(TALK, "the recipient's name", "clap")
+    assert (label, steps) == ("clap", [("clap", 1)]) and note == "gesture: clap, 6 claps for ~4 s (talk)"
+    label, steps, note = plan(GREETING, "x", "clap x2")
+    assert (label, steps) == ("clap x2", [("clap", 2)]) and "12 claps for ~8 s" in note
+    # the marker inside a reply: the clap now, then the row's own head turns for the rest of the text
+    label, steps, note = plan(TALK, LONG, "", marker="clap")
+    assert label == "clap" and steps[0] == ("clap", 1) and steps[1][0] == "talk" and note.endswith("then the row's head turns")
+    label, steps, note = plan(CLOSING, "bye", "", marker="applaud x2")
+    assert (label, steps) == ("clap x2", [("clap", 2)])                                # a bow row: nothing to go on with
+    # refused cells and markers stay refused
+    for cell in ("clapp", "clap hands", "walk", "TurnLeft"):
+        assert parse_cell(cell) == {"refused": cell}, cell
+        label, steps, note = plan(TALK, "x", cell)
+        assert label == "talk" and steps[0][0] == "talk" and "refused" in note
+        assert plan(TALK, "x", "", marker=cell) == (None, [], "gesture marker [[gesture:%s]] refused: not an upper-body motion; ignored" % cell)
+    gest = Gestures(log=lambda m: None)
+    gest._rest = lambda *a, **k: pytest.fail("a plan word must never be sent as a motion name")
+    assert gest._motion("start", "clap") is None and gest._motion("start", "talk") is None
+
+
+def test_clap_frames_stay_within_limits_and_speed():
+    """Every clap frame moves only the six arm servos, inside the app's own 10..170 range, slower than 150 deg/s."""
+    for fr in CLAP_FRAMES:
+        assert set(fr) == set(ARMS), fr
+        assert all(10 <= v <= 170 for v in fr.values()), fr
+    for right, left in (("RightShoulderRoll", "LeftShoulderRoll"), ("RightShoulderFlex", "LeftShoulderFlex"), ("RightElbowFlex", "LeftElbowFlex")):
+        assert all(fr[left] == 180 - fr[right] for fr in CLAP_FRAMES)                  # the robot's mirror rule
+    assert dict(CLAP_TOGETHER, RightShoulderFlex=0, LeftShoulderFlex=0) == dict(CLAP_APART, RightShoulderFlex=0, LeftShoulderFlex=0)
+    assert CLAP_TOGETHER["RightShoulderFlex"] - CLAP_APART["RightShoulderFlex"] == 15  # the clap is 15 deg of ShoulderFlex
+    assert CLAP_TOGETHER["RightElbowFlex"] == REST_POSE["RightElbowFlex"]              # the elbows never bend inward
+    moves = [(ARM_REST, CLAP_RAISED, CLAP_RAISE_MS), (CLAP_RAISED, CLAP_TOGETHER, CLAP_MS), (CLAP_TOGETHER, CLAP_APART, CLAP_MS)]
+    prev = CLAP_APART
+    for pose, ms in CLAP_DOWN:
+        moves.append((prev, pose, ms))
+        prev = pose
+    assert prev == ARM_REST and CLAP_LOWERING["RightShoulderFlex"] == REST_POSE["RightShoulderFlex"]
+    for a, b, ms in moves:
+        assert 200 <= ms <= 4000
+        assert max(abs(a[n] - b[n]) for n in ARMS) / (ms / 1000.0) < 150, (a, b, ms)
+    # the way down never lowers the arms (ShoulderRoll toward 90) while they are still adducted (ShoulderFlex above rest)
+    for a, b, ms in moves[3:]:
+        if b["RightShoulderRoll"] != a["RightShoulderRoll"]:
+            assert a["RightShoulderFlex"] <= REST_POSE["RightShoulderFlex"] and b["RightShoulderFlex"] <= REST_POSE["RightShoulderFlex"]
+
+
+def test_clap_frames_clear_the_torso_in_the_model():
+    """The MuJoCo model (yanshee_sim): no part of the robot touches another in any clap frame or on the way between them."""
+    mujoco = pytest.importorskip("mujoco")
+    sim_root = os.path.dirname(os.path.dirname(FAKE))
+    if not os.path.isfile(os.path.join(sim_root, "model", "yanshee.xml")):
+        pytest.skip("yanshee_sim model not found")
+    sys.path.insert(0, sim_root)
+    from yanshee_sim.motion import CollisionChecker
+    checker = CollisionChecker()
+    path = [ARM_REST, CLAP_RAISED] + [CLAP_TOGETHER, CLAP_APART] * 2 + [CLAP_RAISED, CLAP_LOWERING, ARM_REST]
+    for a, b in zip(path, path[1:]):
+        for i in range(11):
+            t = i / 10.0
+            pose = {n: a[n] + t * (b[n] - a[n]) for n in ARMS}
+            assert checker.contacts(pose) == set(), (a, b, t)
+    # the hands stop short of each other: 2-3 cm in the model (a soft touch on the real robot at most)
+    m, d = checker.model, checker.data
+    mujoco.mj_resetDataKeyframe(m, d, m.key("reset").id)
+    for n, deg in CLAP_TOGETHER.items():
+        d.qpos[m.jnt_qposadr[m.joint(n).id]] = deg * 3.141592653589793 / 180
+    mujoco.mj_forward(m, d)
+    right, left = d.body("RightElbowFlex").xpos, d.body("LeftElbowFlex").xpos
+    assert 0.1 < right[0] - left[0] < 0.25 and abs(right[2] - left[2]) < 0.01          # elbows level, 10-25 cm apart
+
+
+def test_clap_sends_alternating_frames(monkeypatch):
+    """The exact REST sequence of one burst (no robot: _rest stubbed; a faster beat so the test takes a second)."""
+    monkeypatch.setattr(q_gestures, "CLAP_HALF_S", 0.06)
+    sent, beats = [], []
+    gest = Gestures(log=lambda m: None)
+
+    def fake_rest(method, path, body=None, params=None):
+        sent.append((method, path, body))
+        if path == "servos/angles" and body["runtime"] == CLAP_MS:
+            beats.append(time.time())
+        return {"code": 0, "data": {"status": "idle"} if path == "motions" else {}}
+    gest._rest = fake_rest
+    gest.start("127.0.0.1:1")
+    assert gest.act(TALK, "name", "clap").startswith("gesture: clap, 6 claps for ~")   # (the beat is patched: not "~4 s")
+    assert gest.wait(10) and gest.current is None
+    puts = [b for m_, p, b in sent if (m_, p) == ("PUT", "servos/angles")]
+    assert puts[0] == {"angles": CLAP_RAISED, "runtime": CLAP_RAISE_MS}
+    claps = puts[1:1 + 2 * CLAPS_PER_BURST]
+    assert claps == [{"angles": CLAP_TOGETHER if i % 2 == 0 else CLAP_APART, "runtime": CLAP_MS} for i in range(2 * CLAPS_PER_BURST)]
+    assert puts[1 + 2 * CLAPS_PER_BURST:] == [{"angles": CLAP_RAISED, "runtime": 400}, {"angles": CLAP_LOWERING, "runtime": 500},
+                                             {"angles": ARM_REST, "runtime": REST_MS},        # apart already: not sent twice
+                                             {"angles": REST_POSE, "runtime": REST_MS}]       # _settle(), head included
+    assert [p for m_, p, b in sent if m_ == "PUT" and p == "motions"] == []                     # no built-in involved
+    gaps = [b - a for a, b in zip(beats, beats[1:])]
+    assert all(0.05 <= g_ <= 0.1 for g_ in gaps), gaps                                          # the beat is kept
+    assert gest.stats["sent"] == len(puts) and gest.stats["failed"] == 0
+
+
+def test_clap_on_the_fake_robot_ends_in_rest(fake, g):
+    legs = angles(fake, *LEGS)
+    note = g.act(TALK, "Professor X", "clap")
+    assert note == "gesture: clap, 6 claps for ~4 s (talk)" and g.current == "clap"
+    assert until(lambda: angles(fake, "RightShoulderRoll")[0] <= 20, 2.5), "arms not raised forward"
+    seen = set()
+    end = time.time() + 5
+    while time.time() < end and not {"in", "out"} <= seen:
+        sf, lsf = angles(fake, "RightShoulderFlex", "LeftShoulderFlex")
+        assert lsf == 180 - sf or abs(lsf - (180 - sf)) <= 1
+        if sf >= 168:
+            seen.add("in")
+        elif sf <= 157 and "in" in seen:
+            seen.add("out")
+        time.sleep(0.02)
+    assert seen == {"in", "out"}, "the hands did not alternate"
+    assert angles(fake, "RightElbowFlex", "NeckLR") == [165, 90]                               # elbows and head untouched
+    assert g.wait(10)
+    time.sleep(0.8)
+    assert pose(fake) == REST, pose(fake)
+    assert angles(fake, *LEGS) == legs and motion(fake)["status"] == "idle"
+    assert g.stats["failed"] == 0 and g.stats["skipped"] == 0 and g.stats["sent"] == 2 * CLAPS_PER_BURST + 5
+
+
+def test_stop_mid_clap_lowers_safely(fake, g):
+    """stop() while the hands are together: arms apart, out to the side, lowered, then the rest pose; the arms never come
+    down while still adducted (that sweep is what stall-locks a shoulder on the real robot)."""
+    g.act(TALK, "name", "clap x3")
+    assert until(lambda: angles(fake, "RightShoulderRoll")[0] <= 20 and angles(fake, "RightShoulderFlex")[0] >= 165, 4), "not clapping"
+    t = time.time()
+    g.stop()
+    samples = []
+    while g.busy() and time.time() - t < 6:
+        samples.append(angles(fake, "RightShoulderRoll", "RightShoulderFlex", "LeftShoulderRoll", "LeftShoulderFlex"))
+        time.sleep(0.02)
+    took = time.time() - t
+    assert not g.busy() and took < 4.5, took                                                  # 0.35 + 0.3 + 0.4 + 0.5 + 0.7 + 0.7 s
+    assert any(sf >= 160 for _, sf, _, _ in samples) and any(sr >= 50 for sr, _, _, _ in samples), samples[:3]
+    for sr, sf, lsr, lsf in samples:
+        assert sr <= 17 or sf <= 141, (sr, sf)                                               # arms down only after arms out
+        assert lsr >= 163 or lsf >= 39, (lsr, lsf)
+    time.sleep(0.8)
+    assert pose(fake) == REST, pose(fake)
+    assert g.current is None and g.stats["failed"] == 0
+
+
+def test_clap_marker_replaces_the_talk_then_head_turns_go_on(fake, g):
+    g.act(TALK, LONG)
+    assert until(lambda: angles(fake, "NeckLR")[0] != 90, 2.5)
+    note = g.act(TALK, LONG, marker="clap")
+    assert note.startswith("gesture: clap, 6 claps for ~4 s (talk, marker), then the row's head turns") and g.current == "clap"
+    assert until(lambda: angles(fake, "RightShoulderRoll")[0] <= 20, 5), "the clap did not start after the talk wound down"
+    assert until(lambda: angles(fake, "RightShoulderRoll")[0] == 90, 12), "arms not back after the clap"   # (talk never moves it)
+    assert until(lambda: angles(fake, "NeckLR")[0] != 90, 4), "head turns did not go on"
+    assert g.current == "clap" and g.busy()
+    assert g.act(TALK, "x", "", marker="walk").endswith("ignored") and g.current == "clap"  # a refused marker changes nothing
+    g.stop()
+    assert g.wait(6)
+    time.sleep(0.8)
+    assert pose(fake) == REST
 
 
 # ---------------------------------------------------------------- against the fake robot

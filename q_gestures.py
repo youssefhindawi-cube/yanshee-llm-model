@@ -11,13 +11,20 @@ What the robot does (the "الحركة (Gesture)" column of the brain's quick-an
     the wake reply ("yes?")  -> a short look toward the listener (one head turn and back)
     everything else ("talk") -> small head turns as if scanning the audience, plus a subtle lift of both forearms;
                                 as many turns as the reply is long (0.45 s per word, 2.5-20 s)
+    "clap" (cell or marker)  -> the awards ceremony: arms forward to chest height, the hands clap 6 times in ~4 s
+                                ("clap x2": 12), then the arms come down the safe way (see CLAP_* below)
 Every gesture ends the same way (voice finished, STOP, a new reply replacing it): once a built-in still playing has ended
 (the motion state is polled, bounded), the six arm servos and the head go back to the standing rest pose (REST_POSE below,
 the robot's reset pose) in one smooth servo command of about 0.7 s. The legs are never part of it.
 
-Gesture cells:  wave | wave right | bow | raise | stretch | beckon | hug | victory | look | talk | none,
+Gesture cells:  wave | wave right | bow | raise | stretch | beckon | hug | victory | clap | look | talk | none,
 or the exact name of an upper-body built-in from the robot's motion list (RaiseRightHand, H_Wave_R, Hd_SwivelH, ...),
 optionally with a direction (left/right/both; forward/left/right for "head") and a repeat count (x2).
+The same cells sit inside an answer as [[gesture:CELL]] markers (q_yanshee.split_segments): act(..., marker=CELL) when the
+voice reaches that point of the text. A marker gesture runs on top of the row's plan in the only way the servos allow, one
+after the other: the built-in plays, then the row's head turns go on for the rest of the text. A marker while a built-in
+plays does not pile up: the running built-in ends, the arms settle, the newest marker plays; markers that arrived in between
+are dropped (the latest wins). A "talk"/"look" plan is cut at once by the next marker. A refused marker changes nothing.
 
 Safety rule (ALLOWED below): only built-ins that keep the feet planted (hand/arm/head motions; "bow" leans the torso at the
 hips and comes back), and servo moves of the head (NeckLR 45-135) and arms only. Walking, turning, stepping, football,
@@ -33,6 +40,7 @@ REST (YanAPI, port 9090 on the robot; the same paths and bodies as yanshee_sim/y
 
 Try it on its own (a fake robot: cd yanshee_sim && python3 tests/fake_robot.py --port 9191):
     python3 q_gestures.py --robot 127.0.0.1:9191 wave            # one gesture cell
+    python3 q_gestures.py --robot 127.0.0.1:9191 "clap x2"       # the ceremony clap, two bursts
     python3 q_gestures.py --robot 127.0.0.1:9191 --title "Greeting · تحية"
     python3 q_gestures.py --robot 127.0.0.1:9191 --text "a reply of about ten words to talk through"
 """
@@ -72,6 +80,27 @@ HANDS_LIFTED = dict((k, REST_POSE[k] + v) for k, v in HANDS_UP.items())
 HANDS_HOME = dict((k, REST_POSE[k]) for k in HANDS_UP)
 SEC_PER_WORD, TALK_MIN_S, TALK_MAX_S = 0.45, 2.5, 20.0
 
+# "clap" (the awards ceremony: Q calls a name, the robot claps): a servo plan, no built-in does it. Both arms swing
+# forward to chest height (ShoulderRoll 90 -> 15 right / 165 left: the arm 75 deg forward), then both arms swing in toward
+# the midline and out again (ShoulderFlex, +-15 deg about the "together" value) every CLAP_HALF_S: the hands meet in front
+# of the chest. On this robot the elbow bends the forearm OUTWARD (RightElbowFlex below its rest 165 moves the hand away
+# from the body) and the forearm already kinks inward, so the elbows keep their rest value and the ShoulderFlex claps.
+# Checked in the MuJoCo model (yanshee_sim/model/yanshee.xml, convex collision hulls): CLAP_TOGETHER leaves the hands
+# 28 mm apart (a soft touch on the real robot at most, never a push), forearm-torso 16 mm, and nothing comes closer along
+# the moves between these frames. Every value is inside the app's own 10..170 range. The way back is never a straight
+# line to the rest pose: the robot's reset built-in is one 1 s frame, and from the raised, adducted pose it would sweep
+# the forearm across the torso (the stall-lock hazard of the hardware notes), so the clap ends apart -> raised (arms out
+# again) -> lowering (arms 30 deg forward) -> the arms' rest pose (CLAP_DOWN; a step after the clap, the row's head turns,
+# then starts from the rest pose), and _settle()'s rest pose at the very end; stop() mid-clap takes the same way.
+CLAP_RAISED = {"RightShoulderRoll": 15, "RightShoulderFlex": 140, "RightElbowFlex": 165,
+               "LeftShoulderRoll": 165, "LeftShoulderFlex": 40, "LeftElbowFlex": 15}
+CLAP_APART = dict(CLAP_RAISED, RightShoulderFlex=155, LeftShoulderFlex=25)
+CLAP_TOGETHER = dict(CLAP_RAISED, RightShoulderFlex=170, LeftShoulderFlex=10)
+CLAP_LOWERING = dict(CLAP_RAISED, RightShoulderRoll=60, LeftShoulderRoll=120)
+CLAP_RAISE_MS, CLAP_MS, CLAP_HALF_S, CLAPS_PER_BURST = 900, 300, 0.35, 6     # 6 claps in 4.2 s per burst
+CLAP_ARMS_HOME = dict((k, REST_POSE[k]) for k in CLAP_RAISED)
+CLAP_DOWN = ((CLAP_APART, 300), (CLAP_RAISED, 400), (CLAP_LOWERING, 500), (CLAP_ARMS_HOME, REST_MS))
+
 # The robot's parametric built-ins that keep the feet planted (name -> directions it takes; YanAPI start_play_motion).
 # Not here, so refused: walk, turn around, crouch, bend.
 PARAMETRIC = {"wave": ("left", "right", "both"), "raise": ("left", "right", "both"), "stretch": ("left", "right", "both"),
@@ -83,7 +112,11 @@ HTS = {"RaiseRightHand", "Hug", "Victory", "Reset", "reset_without_head"}
 LAYERS = {"H_Wave_R", "H_Wave_L", "H_Wave_B", "H_HWave_C", "H_HWave_L", "H_WaveRH", "H_Rise_L", "H_Rise_R", "H_Rise_B",
           "H_Str_L", "H_Str_R", "H_Str_B", "H_Bec_L", "H_Bec_R", "H_Bec_B", "H_Reset_S", "Hd_Wacth_F", "Hd_Wacth_L",
           "Hd_Wacth_R", "Hd_SwivelH", "Hd_Reset_S"}
+# Servo plans of this layer (cell word -> plan); allowed cells too, but never sent as a motion name (_motion refuses them).
+PLANS = {"look": "look", "نظرة": "look", "talk": "talk", "head turns": "talk", "كلام": "talk",
+         "clap": "clap", "applaud": "clap", "تصفيق": "clap"}
 ALLOWED = {n.lower(): n for n in list(PARAMETRIC) + sorted(HTS) + sorted(LAYERS)}
+ALLOWED.update(PLANS)
 # Short words for the table (cell -> built-in name and direction); "look", "talk" and "none" are servo plans, see plan().
 ALIASES = {"wave": ("wave", "both"), "bow": ("bow", ""), "raise": ("raise", "both"), "stretch": ("stretch", "both"),
            "beckon": ("come on", "both"), "come": ("come on", "both"), "hug": ("Hug", ""), "victory": ("Victory", ""),
@@ -111,9 +144,14 @@ def talk_seconds(text):
     return max(TALK_MIN_S, min(TALK_MAX_S, SEC_PER_WORD * words))
 
 
+def clap_seconds(bursts=1):
+    """How long the hands clap for `bursts` bursts (the raise before and the way down after are extra: ~0.9 + 1.9 s)."""
+    return 2 * CLAP_HALF_S * CLAPS_PER_BURST * max(1, bursts)
+
+
 def parse_cell(cell):
-    """Gesture cell -> None (empty: use the default), {"none": True}, {"plan": "look"|"talk"}, or
-    {"motion": NAME, "direction": D, "repeat": N}; refused names -> {"refused": NAME}."""
+    """Gesture cell -> None (empty: use the default), {"none": True}, {"plan": "look"|"talk"}, {"plan": "clap", "repeat": N}
+    or {"motion": NAME, "direction": D, "repeat": N}; refused names -> {"refused": NAME}."""
     words = (cell or "").strip().strip("`").split()
     if not words or words[0] in ("-", "—", "–"):
         return None                                           # no cell: the default for the row's kind
@@ -128,8 +166,10 @@ def parse_cell(cell):
         direction = words.pop().lower()
     name = " ".join(words)
     low = name.lower()
-    if low in ("look", "talk", "head turns", "نظرة", "كلام"):
-        return {"plan": "look" if low in ("look", "نظرة") else "talk"}
+    if low in PLANS:
+        if PLANS[low] == "clap":
+            return {"plan": "clap", "repeat": repeat}             # "clap x2": two bursts
+        return {"plan": PLANS[low]}
     if low in ALIASES:
         motion, d = ALIASES[low]
         return {"motion": motion, "direction": direction or d, "repeat": repeat}
@@ -141,10 +181,26 @@ def parse_cell(cell):
     return {"motion": motion, "direction": direction, "repeat": repeat}
 
 
-def plan(title, text, cell=""):
+def plan(title, text, cell="", marker=None):
     """What to do for this reply: (label, steps, note). Steps: ("motion", name, direction, repeat) |
-    ("look", seconds) | ("talk", seconds) | nothing. The note says what was chosen (and why a cell was refused)."""
+    ("look", seconds) | ("talk", seconds) | ("clap", bursts) | nothing. The note says what was chosen (and why a cell was refused).
+    marker: a [[gesture:CELL]] reached inside the reply (text = what is still to be said): that gesture now; after a
+    built-in the row's own plan goes on for the rest of the text when it is head turns or a look (a built-in and servo
+    moves cannot play together, so they follow each other). An empty or refused marker gives label None and no steps:
+    the caller logs the note and the gesture running now goes on."""
     kind = row_kind(title)
+    if marker is not None:
+        chosen = parse_cell(marker)
+        if chosen is None:
+            return None, [], "gesture marker [[gesture:%s]] is empty; ignored" % marker
+        if chosen.get("refused"):
+            return None, [], "gesture marker [[gesture:%s]] refused: not an upper-body motion; ignored" % chosen["refused"]
+        label, steps, note = _steps(chosen, text, kind, "", ", marker")
+        if chosen.get("motion") or chosen.get("plan") == "clap":
+            _, after, _ = plan(title, text, cell)
+            if after and after[0][0] in ("talk", "look"):
+                steps, note = steps + after, note + ", then the row's %s" % ("head turns" if after[0][0] == "talk" else "look")
+        return label, steps, note
     chosen = parse_cell(cell)
     why = ""
     if chosen and chosen.get("refused"):
@@ -159,15 +215,24 @@ def plan(title, text, cell=""):
             chosen = {"plan": "look"}
         else:
             chosen = {"plan": "talk"}
+    return _steps(chosen, text, kind, why)
+
+
+def _steps(chosen, text, kind, why, tag=""):
+    """A parsed cell (never None or refused) -> (label, steps, note)."""
     if chosen.get("none"):
-        return "none", [], "gesture: none (%s)%s" % (kind, why)
+        return "none", [], "gesture: none (%s%s)%s" % (kind, tag, why)
     if chosen.get("plan") == "look":
-        return "look", [("look", 2.0)], "gesture: a look toward the listener (%s)%s" % (kind, why)
+        return "look", [("look", 2.0)], "gesture: a look toward the listener (%s%s)%s" % (kind, tag, why)
     if chosen.get("plan") == "talk":
         secs = talk_seconds(text)
-        return "talk", [("talk", secs)], "gesture: head turns + hands for ~%.0f s (%s)%s" % (secs, kind, why)
+        return "talk", [("talk", secs)], "gesture: head turns + hands for ~%.0f s (%s%s)%s" % (secs, kind, tag, why)
+    if chosen.get("plan") == "clap":
+        n = max(1, min(5, int(chosen.get("repeat", 1))))
+        label = "clap" + (" x%d" % n if n > 1 else "")
+        return label, [("clap", n)], "gesture: %s, %d claps for ~%.0f s (%s%s)%s" % (label, CLAPS_PER_BURST * n, clap_seconds(n), kind, tag, why)
     label = chosen["motion"] + (" " + chosen["direction"] if chosen["direction"] else "") + (" x%d" % chosen["repeat"] if chosen["repeat"] > 1 else "")
-    return label, [("motion", chosen["motion"], chosen["direction"], chosen["repeat"])], "gesture: %s (%s)%s" % (label, kind, why)
+    return label, [("motion", chosen["motion"], chosen["direction"], chosen["repeat"])], "gesture: %s (%s%s)%s" % (label, kind, tag, why)
 
 
 # ================================================================ the layer
@@ -211,15 +276,23 @@ class Gestures(object):
             self.log("gestures: robot at %s:%d answers (motion state: %s %s)" % (self.ip, self.port, d.get("name") or "-", d.get("status", "?")))
 
     # ------------------------------------------------------------ what the pipeline calls
-    def act(self, title, text, cell=""):
-        """A reply starts: choose the gesture and run it in the background. Returns a short note (None when off)."""
+    def act(self, title, text, cell="", marker=None):
+        """A reply starts (marker None): choose the gesture from the row's cell / kind and run it in the background. A
+        [[gesture:CELL]] marker reached inside the reply (marker=CELL, text = what is still to be said): that gesture now.
+        Returns a short note (None when off). Never blocks: the REST calls run in a thread.
+        Replacing: the gesture running now is told to wind down (cancel); a "talk"/"look" plan stops at its next step, a
+        built-in plays to its end (stopping a bow half-way would leave the robot leaning), then the arms settle, then the
+        new gesture starts. Each new act() cancels the one before, so of several markers in quick succession only the
+        latest runs after the current motion: nothing piles up. A refused or empty marker changes nothing (note says so)."""
         if not self.enabled:
             return None
         try:
-            label, steps, note = plan(title, text, cell)
+            label, steps, note = plan(title, text, cell, marker)
         except Exception as e:                                # never into the pipeline
             self.log("    gesture choice failed: %s" % e)
             return None
+        if label is None:                                     # an empty or refused marker: the running gesture goes on
+            return note
         with self.lock:
             self.cancel.set()                                 # the previous gesture winds down (arms down, head to centre)
             prev, self.cancel, self.hard = self.thread, threading.Event(), threading.Event()
@@ -291,6 +364,8 @@ class Gestures(object):
                     self._look(step[1], cancel)
                 elif step[0] == "talk":
                     self._talk(step[1], cancel)
+                elif step[0] == "clap":
+                    self._clap(step[1], cancel)
         except Exception as e:                                # pragma: no cover - belt and braces
             self._warn("run", "    gesture %s failed: %s" % (label, e))
         finally:
@@ -330,6 +405,30 @@ class Gestures(object):
             side, n = -side, n + 1
             if n in (2, 6):                                   # hands settle, and lift again on a long reply
                 self._angles(HANDS_HOME if n == 2 else HANDS_LIFTED, 900)
+
+    def _clap(self, bursts, cancel):
+        """Arms forward, then CLAPS_PER_BURST * bursts claps (hands together / apart every CLAP_HALF_S, one servo command
+        each, paced by a deadline so the REST latency does not slow the beat), then the safe way down (CLAP_DOWN: apart,
+        arms out, arms lowered, arms home; not cancellable, like _settle(), which sends the rest pose at the end of the
+        gesture). A cancel (stop(), a new reply) is seen at the next half-beat: the hands are never left up."""
+        last = None
+        if self._angles(CLAP_RAISED, CLAP_RAISE_MS) is None:
+            return                                            # refused or gone: nothing to bring down
+        last = CLAP_RAISED
+        if not cancel.wait(CLAP_RAISE_MS / 1000.0):
+            deadline = time.time()
+            for i in range(2 * CLAPS_PER_BURST * max(1, int(bursts))):
+                last = CLAP_TOGETHER if i % 2 == 0 else CLAP_APART
+                self._angles(last, CLAP_MS)
+                deadline += CLAP_HALF_S
+                if cancel.wait(max(0.0, deadline - time.time())):
+                    break
+        for pose, ms in CLAP_DOWN:
+            if pose is last:
+                continue                                      # already there (the loop ended on "apart", or never clapped)
+            self._angles(pose, ms)
+            time.sleep(ms / 1000.0)
+            last = pose
 
     def _settle(self, label):
         """The end of every gesture: the arms down to the standing rest pose and the head to centre, in one smooth servo
@@ -400,7 +499,7 @@ class Gestures(object):
         return (res.get("data") or {}) if res is not None else None
 
     def _motion(self, operation, name="", direction="", repeat=1):
-        if operation == "start" and name.lower() not in ALLOWED:   # the safety rule, whatever called us
+        if operation == "start" and (name.lower() not in ALLOWED or name.lower() in PLANS):   # the safety rule, whatever called us
             self.log("    gesture refused: %s is not an upper-body motion" % name)
             return None
         motion = {"name": name, "speed": "normal", "repeat": int(repeat)}
@@ -431,7 +530,7 @@ class Gestures(object):
 def main():
     import argparse
     ap = argparse.ArgumentParser(description="Run one gesture the way Q does (use a fake robot to try: yanshee_sim/tests/fake_robot.py).")
-    ap.add_argument("cell", nargs="?", default="", help="a gesture cell: wave, bow, 'wave right', RaiseRightHand, look, talk, none")
+    ap.add_argument("cell", nargs="?", default="", help="a gesture cell: wave, bow, 'wave right', RaiseRightHand, clap, 'clap x2', look, talk, none")
     ap.add_argument("--robot", required=True, help="the robot's IP (REST port 9090), or IP:PORT")
     ap.add_argument("--title", default="Talk", help="row title, for the default by kind (e.g. 'Greeting · تحية')")
     ap.add_argument("--text", default="", help="the reply text (the default gesture is paced to its length)")

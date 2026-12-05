@@ -32,8 +32,8 @@ class FakePi(object):
         if "md5sum" in cmd:
             out = "".join("%s  %s\n" % (hashlib.md5(d).hexdigest(), p) for p, d in sorted(self.files.items()))
             return 0, out.encode(), b""
-        if cmd.startswith("cat > "):
-            self.files[cmd[len("cat > "):].strip()] = input
+        if "cat > " in cmd:                     # "cat > file", or "mkdir -p dir && cat > file" for the cache files
+            self.files[cmd.split("cat > ", 1)[1].strip()] = input
             return 0, b"", b""
         if "systemd-run" in cmd:
             self.unit = "active"
@@ -61,6 +61,7 @@ def make(tmp_path, monkeypatch, pi, **kw):
     (media / "welcome.mp4").write_bytes(b"video-bytes")
     (media / "notes.txt").write_text("not media")
     monkeypatch.setattr(q_tv, "CACHE", str(tmp_path / "no_last_tv.json"))   # the laptop knows no TV address
+    monkeypatch.setattr(q_tv, "NAMES_FILE", str(tmp_path / "tv_names.json"))  # and, unless a test writes it, no TV labels
     monkeypatch.setattr(q_tv, "tcp_open", lambda ip, port, timeout=0.8: False)
     logs = []
     args = dict(host="192.168.89.49", media_dir=str(media), cooldown=20.0, off_after=0, log=logs.append, poll_s=0.02, tick=0.02,
@@ -75,7 +76,8 @@ def test_files_are_copied_once(tmp_path, monkeypatch):
     c, logs = make(tmp_path, monkeypatch, pi)
     c.start()
     assert pi.cmds[0].startswith("mkdir -p /home/pi/tv_media /home/pi/.cache/q_tv && md5sum /home/pi/q_tv.py /home/pi/tv_media/*")
-    assert pi.of("cat > ") == ["cat > /home/pi/q_tv.py", "cat > /home/pi/tv_media/welcome.mp4"]   # notes.txt is not media
+    assert pi.of("cat > ") == ["cat > /home/pi/q_tv.py", "cat > /home/pi/tv_media/welcome.mp4"]   # notes.txt is not media;
+    assert pi.of("tv_names.json") == []                                                            # no label registry, none pushed
     assert pi.files["/home/pi/tv_media/welcome.mp4"] == b"video-bytes" and c.copied == ["q_tv_copy.py", "welcome.mp4"]
     assert any("copied q_tv_copy.py, welcome.mp4" in m for m in logs)
     # a second start (next run of Q) finds the same md5s on the robot and copies nothing
@@ -88,6 +90,20 @@ def test_files_are_copied_once(tmp_path, monkeypatch):
     (tmp_path / "tv_media" / "welcome.mp4").write_bytes(b"new-video")
     c3.start()
     assert pi.of("cat > ") == ["cat > /home/pi/tv_media/welcome.mp4"]
+    # the TV-label registry, once the laptop has one, is pushed on every start (like last_tv.json: the robot's copy must
+    # follow the laptop's, so it is not md5-skipped); the script and media are still left alone when unchanged
+    pi.cmds = []
+    c4, _ = make(tmp_path, monkeypatch, pi)         # make() restores welcome.mp4, so that one file is copied again
+    q_tv.save_name("Meeting Room", "20:15:DE:2C:84:86", "UN85CU7000")
+    c4.start()
+    names_push = "mkdir -p /home/pi/.cache/q_tv && cat > /home/pi/.cache/q_tv/tv_names.json"
+    assert pi.of("cat > ") == ["cat > /home/pi/tv_media/welcome.mp4", names_push] and c4.copied == ["welcome.mp4"]
+    assert q_tv.json.loads(pi.files["/home/pi/.cache/q_tv/tv_names.json"].decode()) == q_tv.load_names()
+    assert q_tv.load_names()["meeting room"]["mac"] == "20:15:de:2c:84:86"
+    pi.cmds = []
+    c5, logs5 = make(tmp_path, monkeypatch, pi)
+    c5.start()
+    assert pi.of("cat > ") == [names_push] and c5.copied == [] and any("unchanged" in m for m in logs5)
 
 
 def test_start_fails_cleanly_when_the_robot_is_unreachable(tmp_path, monkeypatch):

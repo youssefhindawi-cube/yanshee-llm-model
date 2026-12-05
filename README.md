@@ -10,10 +10,12 @@ built around it. Private: `Q_Brain_Brief_Yanshee.md` / `.pdf` contain an interna
 | `q_yanshee.py` | The Q "brain": keyword matching over the speech-ready table in `Q_Brain_Brief_Yanshee.md`. No LLM, no network. Runs on the robot (robot TTS/ASR via YanAPI) or on a laptop (`--text`, `--mic`, Piper voice). |
 | `Q_Brain_Brief_Yanshee.md` | The knowledge file Q answers from (public Part 1, internal Part 2 behind `--internal`). |
 | `Q_Brain_Brief_Yanshee_ar.md` | The same brain in Arabic: Egyptian keywords and spoken Egyptian answers; `q_yanshee.py --md Q_Brain_Brief_Yanshee_ar.md` (Arabic matching by word stems, one-letter slips allowed, see [How the brain matches](#how-the-brain-matches-a-question)). |
-| `asr/live_arabic_web.py` | Live Egyptian-Arabic speech-to-text in the browser. `--model whisper|cohere|munsit` picks the recogniser; `--brain Q_Brain_Brief_Yanshee_ar.md` turns it into Q: a question addressed with the wake word "يا كيو" (or a follow-up within 15 s) is answered in Egyptian Arabic as text, the rest is shown as "not for Q" (`--no-wake` answers everything, `--wake-window` changes the 15 s); `--speak voicetut:Hassan` (local) or `--speak munsit:Fares` (cloud) also speaks the answer in the browser, muting the microphone while Q talks. |
+| `asr/live_arabic_web.py` | Live Egyptian-Arabic speech-to-text in the browser. `--model whisper|cohere|munsit` picks the recogniser; `--brain Q_Brain_Brief_Yanshee_ar.md` turns it into Q: a question with a trigger word ("يا كيو", "كيو", "روبوت", "robot", "q", anywhere in it; or a follow-up within the attention window) is answered in Egyptian Arabic as text, the rest is shown dimmed with the reason (`--wake strict` for the show, `--wake lenient` (default) also answers any sentence that matches a row, `--no-wake` answers everything; see "The wake word" below: busy gate, repeat guard); `--speak voicetut:Hassan` (local) or `--speak munsit:Fares` (cloud) also speaks the answer in the browser, muting the microphone while Q talks. |
 | `asr/backends.py` | The three recognisers behind one interface (Whisper + adapter, Cohere + Sygma in bfloat16, Munsit cloud). |
 | `asr/tts_backends.py` | The voices behind one interface: `voicetut[:Speaker]` (VoiceTut-TTS, local Egyptian, 19 speakers: 12 male, 7 female), `munsit[:Voice]` (Munsit Faseeh cloud TTS, Fusha/Gulf voices only), `piper[:voice]` (offline baseline). `python3 asr/tts_backends.py voicetut:Hassan "النص" out.wav` makes a file. |
 | `asr/robot_audio.py` | The Yanshee's microphone and speakers over the network for the live pipeline (`live_arabic_web.py --robot IP`): ssh to the robot, `arecord` streams its mic to the PC, a small player on the Pi sounds Q's replies, mic gated while Q talks. Also `--record`, `--play`, `--latency`, `--volume` on their own. |
+| `asr/panic_key.py` | The panic key for the show: Esc (or `--panic-key ctrl+alt+q`, ...) pressed anywhere on the laptop stops Q at once (pynput global listener); the key spec, the listener, the voice wrapper that ends a reply being synthesised, the 2 s cooldown check. What a panic does is `live_arabic_web.panic_stop()`. See [Panic key](#panic-key). |
+| `q_awards.py` | The awards ceremony of the 712 forum: Q calls the 52 recipients one by one while the TV shows each one's clip (`tv_media/awards/awards.json`). The state machine (off → armed → running → done), the trigger / next / previous vocabulary and the composed line per recipient; hooked into `live_arabic_web.py` (flags `--awards`, → / ← keys, the page's Awards box, `POST /awards`). See [Awards ceremony](#awards-ceremony). |
 | `asr/voicetut_worker.py` | VoiceTut runs in its own virtual environment (it needs transformers 5); this worker is started by `tts_backends.py` and streams sentences back over a pipe. |
 | `scripts/setup_voicetut.sh` | Creates `~/.venvs/voicetut` (OmniVoice + voicetut-tts, sharing the laptop's CUDA PyTorch) and fetches the 2.5 GB model. |
 | `asr/tts_samples/` | The same Q greeting spoken by every voice tested (listen before choosing). |
@@ -30,7 +32,7 @@ built around it. Private: `Q_Brain_Brief_Yanshee.md` / `.pdf` contain an interna
 | `asr/compare_sets.py` | Prints every system on both 30-clip sets side by side. |
 | `q_tv.py` | The TV layer: finds a TV on the network by itself at start and casts a reply row's video or image to it over DLNA while Q speaks. Standard library only, Python 3.5+. Used by `q_yanshee.py` and `live_arabic_web.py`; on its own: `python3 q_tv.py --scan`. See [TV layer](#tv-layer). |
 | `tests/` | `test_gestures.py` (the gesture layer against the fake robot), `test_tv_wake.py` and `test_tv_robot.py` (the TV layer's wake, switch-off and robot mode with a recorded command runner): `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests` |
-| `tv_media/` | The files the TV column of the brain can show (`welcome.mp4` is the greeting's welcome animation, `welcome.png` its still). |
+| `tv_media/` | The files the TV column of the brain can show: `welcome.mp4` (greeting), `founder.mp4`, `alex/alex_pNN.mp4` (ALEX 2040 deck pages) and `cube/cube_pNN.mp4` (company profile pages); `_all/` holds the unreferenced pages and all PNG stills and is neither synced nor in git (see [ALEX 2040 and the company profile](#alex-2040-and-the-company-profile)). |
 | `q_gestures.py` | The gesture layer: the robot waves, bows, turns its head and lifts its hands while Q speaks, through its REST API (upper body only, never the legs). Standard library only, Python 3.5+. Used by `live_arabic_web.py --robot`; on its own against a fake robot: `python3 q_gestures.py --robot 127.0.0.1:9191 wave`. See [Gestures](#gestures). |
 | `tests/test_gestures.py` | pytest for the gesture layer against `yanshee_sim/tests/fake_robot.py` (started on a free port; no robot). |
 | `scripts/build_tv_media.py` | Turns an image (AVIF, PNG, JPG, ...) into a TV-ready 1920x1080 H.264 video with a fade in, slow zoom and fade out. |
@@ -43,6 +45,7 @@ pip install --user -r requirements.txt      # torch first, from pytorch.org, for
 scripts/download_models.sh                  # Piper voices + Vosk models (~570 MB)
 sudo apt install espeak                     # optional fallback voice
 sudo apt install sshpass                    # for --robot (ssh to the Yanshee's Raspberry Pi)
+pip install --user pynput                   # the panic key (Esc anywhere stops Q, live_arabic_web.py --panic-key); without it the page's STOP button still works
 scripts/setup_voicetut.sh                   # optional: VoiceTut Egyptian voice in its own venv (~/.venvs/voicetut) + 2.5 GB model
 sudo apt install ffmpeg                     # only to make TV videos (scripts/build_tv_media.py, Pillow: AVIF needs a recent one, 11.3 here); the TV layer itself needs nothing
 ```
@@ -57,19 +60,51 @@ python3 q_yanshee.py --mic                  # laptop microphone (offline Vosk) +
 python3 q_yanshee.py --ip 192.168.x.x       # drive a Yanshee over the network (needs YanAPI.py next to the script)
 
 python3 asr/live_arabic_web.py              # then open http://127.0.0.1:8765 and press Start
-python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md   # say "يا كيو ..." in Egyptian, Q replies in Arabic text (--no-wake: answer everything)
-#   a sentence that matches one of the brain's rows (e.g. "مين مؤسس الشركة؟") is answered without the wake word too; only sentences
-#   the brain has no row for need "يا كيو" or the 15 s follow-up window (--strict-wake: the plain wake-word rule, as before 1 Dec 2026)
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --wake strict   # say "يا كيو ..." in Egyptian, Q replies in Arabic text
+#   --wake strict (the show mode): Q answers only a sentence with a trigger word (يا كيو, كيو, روبوت, robot, q ... anywhere in it) or the
+#   sentence that follows a bare "يا كيو" within 10 s (--wake-window). --wake lenient (default, as before): a sentence that matches one of
+#   the brain's rows (e.g. "مين مؤسس الشركة؟") is answered without the trigger too. --no-wake: everything. Section "The wake word" below.
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan   # ... and in an Egyptian voice (local)
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak munsit:Fares    # ... cloud voice (Fusha; needs MUNSIT_API_KEY)
 python3 q_yanshee.py --md Q_Brain_Brief_Yanshee_ar.md --text --voice voicetut:Hassan   # keyboard in, Egyptian voice out through the speakers
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan --robot 192.168.89.99   # the robot's own mic and speakers (volume slider on the page); this PC runs the models
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak munsit:Fares --robot 192.168.89.49 --wake strict       # the show as of 5 Dec 2026: robot mic/speakers, Munsit voice, TV and gestures on, trigger words only
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak elevenlabs:George --robot 192.168.89.49 --wake strict   # ElevenLabs v3 (cloud; elevenlabs:Haytham@eleven_turbo_v2_5 once the plan allows library voices)
 #   ^ the show configuration. With --brain and --robot the TV layer runs on the robot: nothing happens at start; the first reply with a
 #   video wakes the TV (15-25 s) and casts, 90 s of idle switches it off (--tv-off-after), so does Ctrl-C. --tv-via laptop casts from here.;
 #     with --robot the gesture layer is on too: the robot waves at a greeting, bows at a goodbye, turns its head and lifts its hands while it talks (--gesture off)
+#   during the show: Esc, in whatever window is focused, stops Q at once (voice cut, queue dropped, presentation and TV clip stopped, arms down,
+#   2 s of not listening); --panic-key ctrl+alt+q picks another key, --panic-key none disables it. The page has a STOP button and Esc too. See "Panic key".
+#   the awards: with tv_media/awards/awards.json present the ceremony is on: "يلا نكرم الفريق" (or → once it is armed, after the 712 Q17 answer)
+#   starts it, "التالي" / → calls the next recipient, ← the previous, Esc twice or "اقفل التكريم" ends it; --awards-start 23 resumes after a break. See "Awards ceremony".
 python3 asr/live_arabic.py --wav clip.m4a   # transcribe a recording through the live pipeline
 python3 asr/test_arabic_whisper.py asr/clips cuda
 ```
+
+### ALEX 2040 and the company profile
+
+Since 2 Dec 2026 the brains cover three things: the original wiki rows (who we are, founder, Cairo 2050, the Four
+Cares, vision, studios, offices, Saudi work), the **ALEX 2040** corniche project (`Alex ...` rows: what it is, where,
+the New Corniche, beaches, sea level, phases, investment, hotels, zones, the five principles; and the **presentation**
+rows that run the deck on the TV slide by slide, triggered by "ابدأ العرض" / "اعرض مشروع اسكندرية" for the whole
+talk, "الافتتاحية", "المهمة الأولى" ... "المهمة الخامسة", "ختام العرض" for one part), and the **company profile 2026**
+(52 rows per brain, TV column `cube/cube_pNN.mp4`: founder bio, Tutera/METATUT, milestones, vision and mission 2026,
+ethics, design principles, sustainability, AI, services, Opet visuals, supervision, numbers, awards, clients,
+government partners, countries, organisation, contact, past work, then one row per flagship project: New Capital,
+Oman, Gaza, Libya, Vinhomes, Majarra, Grozny, Zomra, Boardwalk, Red Hills, Vortex, Ras El Hekma, LRT, Kemet, Shubaily,
+Al Mutlaq, Sahara School, National Theatre, Tarboul, Luxor, Egypt Palace, Damietta, the Palestinian Embassy, Lujain).
+"آخر مشروع / المشروع الحالي" point to ALEX 2040 (`Latest project`); "مشاريعكم / بورتفوليو / أعمالكم" list the
+portfolio (`Past work`); "عملاءكم / بتشتغلوا مع مين" are answered by `Clients` (they left the guard row, which keeps
+prices, contracts, tenders, safety, codes and permits for a human).
+
+The slides are 25 s H.264 clips of the deck pages: `tv_media/alex/alex_pNN.mp4` (ALEX 2040 vision deck, 95 pages) and
+`tv_media/cube/cube_pNN.mp4` (company profile, 80 pages), with a `manifest.md` in each folder describing every page.
+Only the pages a brain refers to live there (30 + 50 clips, about 200 MB with the welcome and founder clips, what the
+robot copies over ssh at its first start); the other pages and all the 1920x1080 PNG stills are in `tv_media/_all/`
+(git-ignored; folders starting with `_` are never copied to the robot). To use another page, move its `.mp4` out of
+`_all/` and name it in a TV cell or a `[[slide:...]]` marker (`tests/test_media_refs.py` checks that every referenced
+file exists and that nothing unreferenced is left in `alex/` or `cube/`). To rebuild a clip from a page image (or
+from any picture), `python3 scripts/build_tv_media.py page.png --out tv_media/cube/cube_p12.mp4 --secs 25`.
 
 ## TV layer
 
@@ -196,6 +231,66 @@ action; a wake word that is a greeting ("هاي كيو", "hello Q") counts as th
 * Your own clips: re-encode anything unusual first, e.g.
   `ffmpeg -i in.mov -vf scale=1920:1080 -c:v libx264 -pix_fmt yuv420p -movflags +faststart tv_media/clip.mp4`.
 
+### Show visuals and the finale
+
+The 7 Dec 2026 ceremony dialogue (rows `712 Q01`..`712 Q17`) has its own screen graphics, all in the company profile's
+theme (charcoal, Cube red, the brochure's thin diagonal-line graphic, Bebas Neue and Tajawal type) around **Q's mark**: a
+white ring whose tail is the Cube triangle in red (the profile has no Q logo, so `scripts/build_tv_media.py` draws this
+one; the mark alone is in `tv_media/_all/q_mark.png`). Three clips, all H.264 1920x1080 30 fps:
+
+| Clip | Length | What it shows | Where it is used |
+|---|---|---|---|
+| `tv_media/welcome.mp4` | 12 s | "أهلاً وسهلاً / WELCOME", the Q mark breathing, the Cube Consultants logo | the greeting row (as before); the old lettering clip is kept as `tv_media/_all/welcome_old.mp4` |
+| `tv_media/q_identity.mp4` | 60 s, loops seamlessly | Q's mark on the brand background with a slow breathing glow and a small "Q · Cube Consultants" | TV column of `712 Q01`..`Q16`: `q_identity.mp4 loop` |
+| `tv_media/q_finale.mp4` | 75 s, with music | the identity screen for 3 s, the picture dims to near black over 20 s, a large luminous Q fades in at 24-31 s and stays; piano track under it (2 s fade in, -16 LUFS, 4 s fade out) | `[[slide:q_finale.mp4]]` at the start of the `712 Q17` answer (the closing message: music, lights down, the letter Q) |
+
+```bash
+python3 scripts/build_tv_media.py --scene all        # or: --scene welcome | identity | finale   (needs tv_media/_fonts/ and tv_media/music/)
+```
+
+The music and its licence are described in `tv_media/music/README.md` (Pixabay Content License: free use, no
+attribution; the MP3 itself is not synced to the robot, only the MP4 is). The fonts in `tv_media/_fonts/` are SIL OFL
+(Bebas Neue, Tajawal). `tests/test_media_refs.py` checks the three clips exist and have the right format.
+
+Voice for the dialogue (`--speak elevenlabs:...`): `asr/tts_backends.py` sends ElevenLabs `voice_settings` for a calm,
+warm, confident delivery (stability 0.6 — snapped to 0.5 "Natural" on Eleven v3, which only has three steps —
+similarity_boost 0.8, style 0.25, speaker boost on, speed 0.95). Override any key with JSON in
+`ELEVENLABS_VOICE_SETTINGS='{"stability": 0.5, "speed": 1.0}'` (`null` sends none); Munsit takes
+`MUNSIT_VOICE_SETTINGS='{"stability": 0.5, "speed": 0.95}'` the same way. VoiceTut has no speed/emotion input.
+
+### Awards ceremony media
+
+After the 17-question dialogue Q calls the award recipients one by one (in Arabic) while the TV shows each person's
+photo. `scripts/build_awards_media.py` builds everything for that from the recipients spreadsheet
+(`../awards/Cube_Awards_50_Photos.xlsx`, sheet "Recipients") and the photo folder (`../awards/CUBE Awards 2026 Photos/`,
+one jpg per person named as the Name column) into `tv_media/awards/`:
+
+| File | What it is |
+|---|---|
+| `awards.json` | The call order and every text Q needs: `{"version": 2, "tiers": [5 prize tiers in ceremony order, with `id`, `en`, `ar`, `card`], "awards": [8 awards with `id`, `en`, `ar`, `category`, `card`], "recipients": [52 calls with `order`, `sheet_no`, `tier`, `tier_en`, `tier_ar`, `award`, `studio`, `name_en`, `name_ar`, `prize_en`, `prize_ar`, `note_en`, `note_ar`, `photo`, `clip`, `tbd`]}`. **Order: by prize tier**, ascending: `certificate` (Certificate only: 8), `medal` (Medal + Certificate: 13), `trophy` (Trophy + Certificate: 23), `big_trophy` (the six managers' big trophies), then `stage` (the two company-wide awards with "Winner to be announced", `tbd: true`, no photo). Inside a tier the recipients stay grouped by award (spark, pillar, compass, rising_line, first_light, lighthouse, keystone, frame), inside an award CDS, CTS, OPET, Management, then sheet order; so the Lighthouse award appears in three tiers (2 certificates, 3 trophies, 6 big trophies) and its card is shown each time. `sheet_no` is `null` for the four Management rows the sheet left unnumbered. |
+| `names_ar.tsv` | `name_en TAB name_ar TAB note_ar`: the Arabic transliteration of every name and the Egyptian-Arabic rendering of the sheet's notes, written once from the script's built-in table. **Correct the Arabic here by hand** and rebuild: a non-empty TSV cell always wins over the built-in table. |
+| `photos/NN.jpg` | The photos, square, framed on the face (OpenCV Haar cascades; `crops.tsv` overrides a window by hand: `name_en TAB cx TAB cy TAB size`, fractions), at most 1080 px, sRGB, numbered by call order. |
+| `NN_slug.mp4` | One 30 s clip per call, 1920x1080 H.264 + AAC: 0-2.5 s the award title card with a suspense roll and a drum roll (the crash lands on the reveal), then the photo pops in inside a red ring with 4 s of applause fading under, the name in Arabic (large) and English, the **prize badge** (a drawn pictogram, certificate / medal / trophy / big trophy, with "TROPHY + CERTIFICATE · درع وشهادة"), the award in English and Arabic, the Cube mark; the photo keeps a very slow zoom until 30 s. The **department's identity is the background**: the charcoal leans to its own tint (CDS blue, CTS green, OPET violet, Management gold, All departments grey), its full name runs along the top ("CUBE DESIGN STUDIOS", "CUBE TECHNICAL STUDIOS", "OPET STUDIOS" as the brochure's own logo, "CUBE MANAGEMENT", "ALL DEPARTMENTS") and a huge faint abbreviation (CDS, CTS, OPET, MANAGEMENT, CUBE) sits behind the photo; the ring, badge and studio tag stay Cube red. The two `tbd` clips show a question mark instead of the photo over the tension bed. Audio about -16 LUFS integrated, true peak -1.5 dBTP. |
+| `card_<award>.mp4` | 10 s award title card with a game-show tension bed, for the moment before the names. |
+| `tier_<tier>.mp4` | 7 s prize-tier card in the same style ("Certificates · شهادات التقدير", "Medals · الميداليات", "Trophies · الدروع", "Big trophies · الكؤوس", "Announced on stage · يُعلن على المسرح", with the tier's pictogram) over a drum roll and the tension bed; Q casts it when the tier changes. |
+| `intro.mp4`, `outro.mp4` | 15 s "تكريم فريق كيوب · CUBE AWARDS 2026" with the tension bed; 10 s "مبروك لكل الفريق" with applause. |
+| `sounds/` | The four Mixkit samples (drum roll, two applause, a game-show suspense bed) and `sounds/README.md` with the Mixkit Sound Effects Free License text: commercial use and public performance allowed, no attribution. |
+
+```bash
+python3 scripts/build_awards_media.py                      # everything (about 4 min on 24 cores; outputs with unchanged inputs are skipped)
+python3 scripts/build_awards_media.py --data-only          # only awards.json, names_ar.tsv and the photos (no ffmpeg)
+python3 scripts/build_awards_media.py --only 5,12-14,cards,tiers # some clips / the award cards / the tier cards / intro / outro; --force re-renders
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests/test_awards_data.py
+```
+
+The look is the brochure theme of the show visuals above (same palette, Tajawal + Bebas Neue from `tv_media/_fonts/`;
+if that folder is missing the script downloads the OFL fonts into `tv_media/awards/_fonts/`). Arabic is shaped by
+Pillow's raqm layout engine (`python3 -c "from PIL import features; print(features.check('raqm'))"` must say True;
+otherwise `pip install arabic-reshaper python-bidi` is used as a fallback). The whole folder is about 100 MB
+(CRF 27, AAC 96k) and is synced to the robot like the rest of `tv_media/` (`_build/` and `_fonts/` are not).
+`tests/test_awards_data.py` checks the JSON schema, the counts per award and per tier, the tier-then-award-then-studio
+order, that every clip, card and photo exists, the TSV override and the prize / tier mapping.
+
 ### Options (both `q_yanshee.py` and `live_arabic_web.py`)
 
 | Option | Meaning |
@@ -239,6 +334,223 @@ ssh pi@ROBOT 'python3 /home/pi/q_tv.py welcome.mp4 --tv-media /home/pi/tv_media'
   standby waits for the TV to come on (15-25 s); a first cast from a robot that never saw the TV also scans the LAN
   (another 10-20 s on the Pi). Casting from the laptop instead: `--tv-via laptop`.
 * Miracast / screen mirroring and the TV's built-in browser do not work for this; see `yanshee_sim/tv_cast/README.md`.
+
+## Presentations, pauses and gestures in an answer
+
+An answer cell can carry **markers**: a short talk with pictures on the TV, a beat before a punchline, a wave at the
+right word. No new column: the markers sit in the answer text, and Q speaks the answer **segment by segment**
+(`q_yanshee.split_segments`, `live_arabic_web.present`, `q_yanshee.present_local` for `--text`/`--mic`/the robot).
+
+| Marker | Meaning |
+|---|---|
+| `[[slide:alex/alex_p01.mp4]]` | cast this file (a name or a relative path under `tv_media/`, forward slashes; `.mp4`, `.png`, `.jpg`) and speak the text that follows it, up to the next marker |
+| `⏸` (U+23F8, the pause sign the written scripts use) | a pause of about 0.8 s inside the voice (`PAUSE_S`); `⏸⏸` is two pauses (1.6 s), and so on |
+| `[[gesture:wave both]]` | start this gesture when the voice reaches this point, i.e. with the text that follows it. The cell is anything the gesture column takes (`q_gestures.parse_cell`): `wave both`, `wave right`, `bow`, `raise right`, `stretch`, `come on`, `hug`, `Victory`, `H_Wave_B`, `head left`, `talk`, `look`, `... x2`; `none` lowers the arms and stops the gesture for the rest of the answer. Only upper-body motions, as for the column: a refused name (`walk`) is logged ("gesture marker [[gesture:walk]] refused ... ignored") and nothing happens |
+
+How the pieces fit:
+
+- A marker applies to the text after it, up to the next marker. A marker at the very start applies to the first
+  segment; text before the first marker is spoken with no slide change and no gesture of its own. Two slide markers in
+  a row show a slide with nothing said; `[[slide:...]] [[gesture:...]]` (either order) is one segment that casts and
+  gestures together; of two gesture markers in a row the later one counts.
+- **Where to put the `⏸`.** A pause is silence at that point of the voice, wherever it stands relative to markers:
+  `... الجملة العادية. ⏸ [[gesture:wave both]] النكتة!` and `... الجملة العادية. [[gesture:wave both]] ⏸ النكتة!` do
+  the same thing (first line, the wave starts, 0.8 s of silence, the punchline). Put it after the punctuation of the
+  sentence before, with spaces around it. A `⏸` at the very end of the answer does nothing.
+- **Gestures.** The row's gesture column (or the default for its kind) still runs across the whole answer; a marker
+  gesture starts on top of it when its words come: the robot cannot play a built-in and the head turns at the same time,
+  so the marker's built-in plays first and the row's head turns go on after it for the rest of the text. If a second
+  marker arrives while a built-in still plays, that built-in finishes (a bow cut half-way would leave the robot leaning),
+  the arms settle, and the **latest** marker plays; markers that arrived in between are dropped, so quick successions
+  never pile up. A running `talk`/`look` plan is cut at once by a marker. The gesture never holds the voice back: the
+  REST call runs in a thread, and the voice of the next segment is synthesised while the previous one still sounds.
+  After the last segment the usual lowering applies (arms down to the rest pose when the voice ends).
+- **TV.** With at least one slide marker the answer is a presentation: the slides are its TV actions (the row's TV
+  column is not used), the page shows "slide n/N · file" in the bar and the reply text fills in segment by segment,
+  and 0.5 s (`SLIDE_GAP_S`) separates a segment's end from the next slide. An answer with only pauses and gestures is an
+  ordinary reply for the TV and the page: the row's TV column plays, the page gets the whole text at once.
+- An answer with markers is never cut at 60 words (a plain answer is), and `strip_markers()` gives the clean text for
+  the page and the logs (a run of `⏸` becomes a comma unless the text before it already ends in punctuation).
+- A plain answer (no markers) is spoken exactly as before, in one go.
+
+Example rows: a presentation, and an ordinary answer with a beat and a gesture before the punchline, hands down after it:
+
+```markdown
+| الاسكندريه, مشروع الاسكندريه, احكيلي عن الاسكندريه | Alex · مشروع الإسكندرية | [[slide:alex/alex_p01.mp4]] أهلاً بكم في مشروع الإسكندرية. ⏸ المشروع ده بدأ سنة 2015. [[slide:alex/alex_p02.mp4]] هنا الواجهة البحرية ⏸ وده المخطط العام. [[slide:alex/alex_p03.mp4]] وده شكل المدينة بالليل. |  |  |
+| نكته, قول نكته, ضحكنا | Joke · نكتة | الحكاية بسيطة: أنا بشتغل أربعة وعشرين ساعة. ⏸ [[gesture:wave both]] وأنا الوحيد هنا اللي مش بيشرب قهوة! [[gesture:none]] نرجع للشغل؟ |  | talk |
+```
+
+What happens (`live_arabic_web.py --brain ... --speak ...`): for each segment Q casts the slide (`hub.tv.act`, not
+waiting for the TV) if it has one, waits for the previous voice to end and starts the gesture if it has one, speaks the
+segment's text with the silences at every `⏸`, then the next segment. Without `--speak` the slides still turn and the
+gestures still fire, paced at 0.4 s per word. In `python3 q_yanshee.py --text` (and `--mic`, and on the robot) the plain
+text is printed once, each gesture marker is printed as `[gesture: wave both]`, the segments are spoken one after
+another with the pauses; the slides go to the TV when its TV layer is on and the gestures to the robot when there is one
+(`--ip`, or running on the robot itself; `--gesture off` to disable, `--gesture IP[:port]` for another robot).
+
+**Stopping by voice.** While an answer with markers runs, Q listens only for a stop phrase: **كفاية, بس كده, وقف,
+استوب, خلاص** or **stop, enough** (`q_yanshee.STOP_PHRASES`, matched by stems, so "كفاية يا كيو" counts). It then ends
+the answer between two chunks of voice (audio already sent, up to one sentence, still sounds), lowers the gesture and
+says **تمام.** (`STOP_ACK`); the TV keeps the last slide. Any other sentence heard meanwhile is ignored and logged
+("ignored during the presentation" / "ignored during the answer"). The microphone is muted while Q talks (the page's
+mute, the robot's gate), so in practice a stop word is caught in the pauses and slide gaps, or right after the answer.
+
+**Limits.** In robot mode (`--tv-via robot`) each cast is a command on the Pi (stop the previous cast unit, start
+`q_tv.py`, DLNA push): the slide appears a few seconds after its text starts; the laptop mode changes slides within
+about a second. The robot's REST call that starts a motion takes 0.3-0.5 s, so a gesture marker lands a beat after its
+word; put the marker one short phrase early if it must coincide. Slides are files under `tv_media/` and are copied to
+the robot at start like the other media, subfolders included (`alex/alex_p05.mp4`; folders whose name starts with `_`
+or `.`, such as `_extracted/`, are work folders and stay on the laptop). A large slide set makes the first robot start
+slow (hundreds of MB over ssh, once; unchanged files are skipped afterwards). Markers are only read from the answer
+cell; `[[row:...]]` sequences of several rows are not supported.
+
+## Panic key
+
+If Q starts saying something wrong during the show, press **Esc**. It works in whatever window is focused (the TV casting
+window, a browser, the terminal): `live_arabic_web.py` listens for the key on the whole X11 session with pynput
+(`asr/panic_key.py`). What happens, at once (`live_arabic_web.panic_stop()`):
+
+* the voice is cut: the page pauses the chunk playing and drops the queued ones; on the robot the player on the Pi is
+  killed (the ~0.3 s already in `aplay`'s buffer are the last thing heard) and a fresh one is started, about a second over
+  the ssh link (`RobotAudio.cut`); the reply still being synthesised ends at its next chunk (`panic_key.InterruptibleTTS`);
+* every reply waiting in the voice queue is dropped;
+* a running presentation or marked answer ends between chunks (`stop_presentation`, without the spoken "تمام."; the page
+  gets the "Stop" note); the clip on the TV is stopped with the caster's own stop action (`hub.tv.act({"stop": True})`,
+  the TV stays on and shows its own idle screen; no new slide comes);
+* the gesture is lowered: arms down, head centred (`hub.gestures.stop()`; a built-in motion half-way plays to its end,
+  a few seconds, so the robot never freezes leaning);
+* for 2 s Q ignores what it hears (shown as "not for Q" on the page; the robot's microphone stays muted), then listens
+  again. A second press within 1 s is a no-op;
+* every open page shows a red line "⛔ stopped by panic key (Esc key) · time".
+
+The page has the same: a red **STOP** button and the **Esc** key while the page is focused (both `POST /stop`, which
+`curl -X POST http://127.0.0.1:8765/stop` can call too; the answer is `{"stopped": true}` or `false` when it fell in the
+1 s debounce). The server listens on 127.0.0.1 only, as before, so a phone on the LAN cannot reach the button unless the
+bind is changed or tunnelled (`ssh -L 8765:127.0.0.1:8765 laptop`); nothing here widens it.
+
+```bash
+python3 asr/live_arabic_web.py ... --panic-key esc          # default
+python3 asr/live_arabic_web.py ... --panic-key ctrl+alt+q   # when Esc is taken (a fullscreen player leaves fullscreen on Esc, and Q stops too)
+python3 asr/live_arabic_web.py ... --panic-key f12          # also: pause, scroll_lock, any single key or pynput key name, combos with ctrl/alt/shift/cmd
+python3 asr/live_arabic_web.py ... --panic-key none         # no global key; the page's STOP, Esc on the page and POST /stop stay
+```
+
+The listener does not stop the focused window from seeing the key as well (Esc also closes a dialog, leaves
+fullscreen, ...). It needs a display: started from ssh or a service without `DISPLAY` it logs `panic key unavailable (no
+display)` and the pipeline runs on with the page's STOP button. On the show laptop (Ubuntu GNOME on X11) it is caught
+in every window; on a Wayland session pynput only sees XWayland windows, so use the page or a GNOME custom shortcut
+instead: Settings → Keyboard → Custom Shortcuts, command `curl -s -X POST http://127.0.0.1:8765/stop`, key Esc or
+another (the same with `gsettings` for scripts); that path is not configured by anything here.
+
+Tests: `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests/test_panic_key.py` (a fake pynput, a fake hub, robot
+and TV; no listener is started, nothing reaches a robot).
+
+## Awards ceremony
+
+At the end of the 712 forum dialogue Q hands out the awards: 52 recipients in 8 awards, called **prize tier by prize
+tier** (certificates, medals, trophies, big trophies, then the two awards announced on stage; inside a tier award by
+award, inside an award CDS, CTS, OPET, Management), each with a 30 s clip on the TV (`tv_media/awards/`, made by
+`scripts/build_awards_media.py` from the sheet: `awards.json` with the tiers, the awards and the recipients in call
+order, `intro.mp4`, `outro.mp4`, one card per tier, one card per award, one clip per recipient: 0-2.5 s a suspense title
+card with a drum roll, at 2.5 s the photo with applause from the TV's own speaker). `q_awards.py` is the ceremony:
+a state machine **off → armed → running → done** and the line Q says for each recipient; `live_arabic_web.py` hooks it in
+when the JSON exists (`--awards PATH` names another file, `--awards off` disables it; without the file the mode is off).
+Every line Q says in it is an ordinary marked answer handed to `say_reply()`, so the casting, the pauses, the gestures,
+the stop phrases and the panic key behave exactly as in [Presentations, pauses and gestures](#presentations-pauses-and-gestures-in-an-answer).
+
+**Starting.** Three ways:
+
+* a trigger phrase heard by Q (`q_awards.TRIGGERS`, matched by word stems like the brain's rows): **يلا نكرم الفريق,
+  نبدأ التكريم, نبدأ توزيع الجوائز, يلا نوزع الجوائز, نعلن الجوائز, يلا نعلن الأسماء, ابدأ التكريم, ابدأ الجوائز, مراسم
+  التكريم, let's announce, start the awards** (and a few variants). The phrase must be there whole and the sentence needs two
+  content words, so chatter with "الجوائز" in it does not start anything; a sentence with **قبل / before / مش / لسه** never
+  does, so the 712 Q16 question ("عايز حاجة مننا قبل ما نبدأ توزيع الجوائز") goes to the brain as it should, and neither does
+  a question ("هل نبدأ التكريم؟", "نكرم الفريق إمتى؟": a question mark, a question word, هل or ولا). "نبدأ الحفل" is not a
+  trigger (the MC opens the evening with it). In `--wake strict` the trigger needs the wake word ("يا كيو نبدأ التكريم")
+  or the attention window, as any other sentence;
+* **→ (right arrow) anywhere on the laptop, or the page's Next button, while the ceremony is armed**, or **"يا كيو التالي" /
+  "يا كيو يلا"**: while armed a heard next-word, go-word or jump starts it only with the wake word, in every wake mode (not
+  the attention window, which lenient mode opens after every answer), so the MC's "يلا" or "التالي" to the hall starts
+  nothing (it is shown dimmed, "needs the wake word", and the brain does not answer it either). The ceremony arms itself when the **712 Q17** answer (the closing
+  message) has been spoken (`--awards-auto-arm`, the default; `--no-awards-auto-arm` turns it off): Q says nothing, the TV
+  keeps the finale clip, the page shows that it is armed;
+* `--awards-start N`: armed from the start, pointing at recipient N (its `order` in the JSON), for resuming after a break; the
+  first next calls N without the intro.
+
+Starting casts `awards/intro.mp4` and Q says a short opening ("ودلوقتي نبدأ تكريم فريق كيوب..." with a wave), then
+waits. Nothing is called until the first next.
+
+**During the ceremony.**
+
+| What | Voice (`q_awards.NEXT_WORDS` ...) | Key / page |
+|---|---|---|
+| next recipient | a sentence that is only **التالي, اللي بعده, بعده, بعدين, يلا التالي, يلا كمل, كمل التالي, التاني, اللي بعد كده, next, go on** ("يا كيو" before it, or one function word, is fine). A bare **يلا** or **كمل** is not a next-word: the MC says them to the hall all evening | **→**, Next |
+| previous | **السابق, اللي قبله, ارجع, رجع, قبله, back, previous** | **←**, Prev |
+| jump | an award's Arabic or English name alone ("جائزة الإبداع" → its first recipient in the call order), a tier's name alone (`q_awards.TIER_WORDS`: **الشهادات, الميداليات, الدروع, الكؤوس**, the certificates / medals / trophies / big trophies → the tier's first recipient), **رقم N / number N** | click a row in the page's list |
+| stop the call being spoken | the usual stop phrases **كفاية, خلاص, وقف, stop** (Q says "تمام."; the TV keeps the clip, the ceremony stays where it is) | **Esc** (no "تمام."; the clip on the TV is stopped) |
+| leave the ceremony | **اقفل التكريم, خلص التكريم, end the awards** (not as a question: "خلصنا التكريم ولا لسه؟" ends nothing) | **Esc twice within 3 s** (only while a call is running; Esc while merely armed is the plain stop), End |
+
+A next heard (or pressed) while a call is being spoken is queued, one at most, and runs when the voice ends; a second one
+meanwhile is ignored; a stop phrase or Esc drops the queued one. After the last recipient a next casts `awards/outro.mp4`
+and Q says "مبروك لكل الفريق!" (so does leaving). When Esc twice ended it, the outro waits for the panic cooldown (2 s,
+during which the voice is muted) and goes out by itself; any line of the ceremony issued during that cooldown waits the same
+way instead of being lost. **"done" is resumable**: after an accidental Esc twice, → / Next / `start` go on at the first
+recipient not yet called (the last one again when all were), never the intro again; `POST /awards {"cmd": "off"}` then
+`start` replays it from the intro, `{"cmd": "arm"}` arms it by hand. Other sentences go to the brain as usual (the host can
+still ask Q something between two calls); while a call is spoken only a stop phrase is listened to, as for any presentation.
+
+**One call.** For recipient *r* the composed answer is (`q_awards.compose`):
+
+```
+[[slide:awards/tier_trophy.mp4]] وننتقل دلوقتي إلى الدروع.                        <- only when the prize tier changes (the tier's card); the first call says "نبدأ بشهادات التقدير"
+[[slide:awards/card_spark.mp4]] والجائزة التالية: جائزة الإبداع، للأفراد.          <- only when the award changes (the award's card); the first call says "الجائزة الأولى"
+[[slide:awards/22_mariam_shrief_ramadan.mp4]] جائزة الإبداع، درع وشهادة، من استوديو التصميم: ⏸ [[gesture:clap]] مريم شريف رمضان! ⏸ <note_ar if any>
+```
+
+The prize (`prize_ar`: درع وشهادة, ميدالية وشهادة, شهادة تقدير, كأس وشهادة) is said once per recipient, right after the
+award's name. The tier lines are `q_awards.TIER_SAY` (شهادات التقدير, الميداليات, الدروع, الكؤوس, الجوائز اللي هتتعلن على
+المسرح); an `awards.json` without `tiers` (version 1) gets no tier cards and works as before.
+
+Studio phrases: CDS → استوديو التصميم, CTS → الاستوديو التقني, OPET → أوبت, Management → الإدارة, All departments → على
+مستوى الشركة كلها; categories: Individual → للأفراد, Managers → للمديرين, Best department achievement → لأفضل إنجاز قسم,
+Best department film → لأفضل فيلم قسم. A **tbd** row (the two awards announced on stage, orders 51 and 52) casts its
+suspense clip (`awards/51_tbd_keystone.mp4`, `52_tbd_frame.mp4`; after the stage tier's card and the award's card, which
+always change for those two) and says "جائزة حجر الزاوية، كأس وشهادة كبرى… ⏸ والفائز يُعلن على المسرح!"; a tbd row
+without a clip keeps the card. The clap (`[[gesture:clap]]`; `wave both` when the gesture layer does not know
+`clap`) starts when the award and studio words have been said, runs through the silence and the name, and the arms come
+down after the voice as for any answer. The page shows the line as it is spoken (slide n/N), the Awards box shows
+state, the current order / award / name and the list of all recipients with the current one highlighted; every
+transition is an SSE event `{"type": "awards", "state": "off|armed|running|done", "index": order, "name", "award",
+"tier", "total", "pending"}` (the list's rows carry `tier` too). `GET /awards` returns the state and the list, `POST /awards {"cmd": "next|prev|start|end|goto",
+"n": 12}` is what the buttons call (`curl -X POST http://127.0.0.1:8765/awards -d '{"cmd":"next"}'` works too; the
+server still binds 127.0.0.1 only).
+
+**Timing the reveal.** The clip reveals the photo at 2.5 s after it starts; the voice starts right after the cast
+returns (0.5-1.5 s on DLNA), the award, prize and studio words take about 2.5 s, then `REVEAL_PAUSES` × `PAUSE_S`
+(1 × 0.8 s) of silence, so the name lands about at the reveal. Tune `REVEAL_PAUSES` in `q_awards.py` at the rehearsal: every call
+logs `awards: call 7: name sent 4.1 s after the cast (clap 2.6 s; the clip reveals at 2.5 s; REVEAL_PAUSES = 2 ...)`,
+measured from the hub's own events (the cast's "presentation" event to the name's "audio" event), with a hint when it
+is far off. In robot mode (`--tv-via robot`) a cast takes a few seconds on the Pi, so expect to lower it there; in
+laptop mode the clip starts within about a second.
+
+**Keys.** → and ← are caught like the panic key, anywhere on the laptop (pynput `GlobalHotKeys`, one listener for Esc,
+→ and ←: `panic_key.start_hotkeys`). Without a display (ssh, a service) or without pynput this is logged and the
+page's buttons still work. The page does not bind the arrows itself, so a press with the page focused is one "next",
+not two. The arrows are global: they also reach whatever window has the focus (a video player seeks, the browser's address
+bar moves its cursor) and, the other way round, an arrow pressed to move a cursor in a terminal or a text field calls the
+next recipient. **During the ceremony the operator keeps the Q page focused** (click on an empty part of it) and types
+nowhere else; Esc, → and ← are then exactly stop / next / previous.
+
+```bash
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak munsit:Fares --robot 192.168.89.49 --wake strict                    # awards on: tv_media/awards/awards.json exists
+python3 asr/live_arabic_web.py ... --awards off                     # the dialogue only
+python3 asr/live_arabic_web.py ... --no-awards-auto-arm             # only a trigger phrase / → starts it (never by itself after Q17)
+python3 asr/live_arabic_web.py ... --awards-start 23                # after a break: armed, the first next calls recipient 23 without the intro
+```
+
+Tests: `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests/test_awards_mode.py` (a fake `awards.json` with 3
+awards and 6 recipients, the fake voice / TV / gesture layer of `test_presentation.py`, a fake pynput; nothing reaches
+a robot or a TV).
 
 ## Gestures
 
@@ -316,7 +628,9 @@ an empty cell / `-`) get the default above.
 | شكرا, مع السلامه, باي, ... | Closing · ختام | العفو! ... | stop | bow |
 ```
 
-`q_yanshee.py` reads the column (`gesture_cell(title, rules)`, like `tv_cell`); four-column tables keep working.
+`q_yanshee.py` reads the column (`gesture_cell(title, rules)`, like `tv_cell`); four-column tables keep working. The
+same cells can be placed inside an answer as `[[gesture:CELL]]` markers, to move at a given word: see "Presentations,
+pauses and gestures in an answer" above.
 
 ### Options (`live_arabic_web.py`)
 
@@ -420,6 +734,61 @@ characters are dropped, repeated punctuation collapses. VoiceTut, Munsit and the
 into odd noises (1 Dec 2026). The written reply on the page and in the logs keeps its punctuation, so the brain file
 can stay as written.
 
+## The wake word: trigger words, strict and lenient, the gates
+
+Seen at the stage rehearsal of 5 Dec 2026 (laptop + browser microphone): the presenter's question reached Q in two
+fragments 27 s apart ("ما كنتش عايزك تتخرج في الجامعة", then "في شهر ابريل"), and Q gave the same 25 s answer twice. The hall
+will be noisy and people talk near the robot, so `live_arabic_web.py --brain` now has four gates in front of the brain
+(`on_sentence` in `asr/live_arabic_web.py`; `tests/test_wake_gate.py` covers them). **Run the show with `--wake strict`.**
+
+**Trigger words** (`q_yanshee.WAKE`, shared by `q_yanshee.py --wake` and the live pipeline; anywhere in the sentence,
+start, middle or end: "عرفنا بنفسك يا كيو"):
+
+| Arabic | what the recognisers make of "يا كيو" | the robot's name | Latin |
+|---|---|---|---|
+| يا كيو, كيو, يا كيوو, كيو يا, هاي كيو, اهلا كيو | ياتيو, يا تي, يا كايو, يا قيو, ياكويو, ياكي و, هي كيو, هيكيو | روبوت, يا روبوت, الروبوت | q, hey q, يا q, hey/hi/hello/ok Q, robot, hey robot |
+
+The trigger is cut out before the brain matches ("يا كيو مكتبكم فين" -> "مكتبكم فين"). A sentence that is only a trigger word
+("يا كيو", "روبوت", "hey q") gets the short wake reply "أيوه، اتفضل." and opens the attention window; a greeting with the
+trigger ("هاي كيو", "hello robot") is the greeting row (so the welcome video plays). "كيوب" is not a trigger, nor "يا كابتن",
+"روبوتات", "the queue". A question about Q itself keeps its name ("مين كيو"), and the robot's name is also a keyword of the
+"Who is Q?" row ("انت روبوت", "are you a robot": the whole sentence is matched).
+
+**The wake gate** (`--wake strict|lenient`, `--strict-wake` = `--wake strict`, `--no-wake` = answer everything):
+
+* `strict` (recommended for the show): Q answers only (a) a sentence with a trigger word in it, or (b) the sentence(s)
+  arriving within the attention window, `--wake-window` s (default 10) after a bare trigger ("يا كيو" -> "أيوه، اتفضل" -> the
+  question). Nothing else, however well it matches a row.
+* `lenient` (the default, as before, so an old run line behaves as it did): also any sentence that matches one of the
+  brain's rows, and the window reopens after every answer (follow-ups without the name). Room chatter that happens to
+  match a row is answered; that is what made the rehearsal's second fragment an answer.
+
+**The busy gate** (all modes, `--busy-grace`, default 1.5 s): while Q is speaking, from the first voice chunk sent until the
+last has sounded plus the grace, sentences heard are dropped and logged `ignored (Q is speaking): ...`. On the robot path
+the microphone is the robot's own, and on the browser path the page mutes the mic while the voice plays but the
+recogniser still delivers a sentence that started before the voice did. How the hub knows Q is speaking: the page never
+reports that playback ended, so `voice_ends()` estimates it from the chunks sent (send time + their durations, played
+back to back); on the robot `RobotAudio.busy_until` (send time + the measured 0.85 s lag + duration) is exact and the later
+of the two counts. A **stop phrase** (كفاية، بس كده، خلاص، وقف، stop, enough) is still honoured while Q speaks: a
+presentation ends as before (Q says "تمام."); a plain reply is cut like the panic key (`panic_stop`: queue dropped, page
+audio paused, robot player restarted, gesture lowered, TV clip stopped) and Q says "تمام." (on the robot the ack is written
+on the page only, its player is restarting at that moment).
+
+**The repeat guard** (all modes, `--repeat-after`, default 60 s): a row answered within the last 60 s is not answered
+again, unless the new sentence has a trigger word AND is a full match (score >= 0.95) AND has at least 3 content words.
+Logged `repeat of <row> ignored (asked again within 60 s; say it with يا كيو to repeat)`. A different row is answered
+normally; the wake reply is never a repeat. The fallback line ("معنديش المعلومة دي") is said at most once per
+`--fallback-after` s (default 20).
+
+**The fragment rule** (strict only): once the trigger is removed, a sentence with fewer than 2 content words (fewer than 3
+when it came through the window, without a trigger) is answered only at a full match (score >= 0.95); the score is in
+the log line (`ignored (2 content words, score 0.80 < 0.95: a fragment?) 712 Q07 ...`). So "في شهر ابريل" (0.8) inside a
+window is ignored, "مكتبكم فين" (1.0) is answered, and "يا كيو في شهر ابريل" (two content words, said to Q by name) is answered.
+Content words are what is left after the question words (مين ايه فين كام امتى ازاي ليه, who what where ...) and the
+function words of `q_yanshee.STOP`. Keyword-level fragment resistance belongs in the brain's table.
+
+Every sentence Q does not answer is still transcribed, shown dimmed on the page with the reason, and logged.
+
 ## How the brain matches a question
 
 `q_yanshee.best_answer` (used by `--text`, `--mic`, the robot loop and `live_arabic_web.py --brain`) no longer needs a
@@ -449,3 +818,20 @@ keyword to appear literally. Since 1 Dec 2026:
 * `--text` prints the chosen row with its score; `q_yanshee.explain(question, rules)` lists every row's score when a
   sentence lands on the wrong row, and the fix is normally a phrase in the table, not code. Known weak spots: the bare
   keywords `فين` and `مكتب` (kept from the original table) make Q answer any "where is X" / "the office" sentence.
+
+### Spoken evaluation
+
+`tools/spoken_eval.py` answers "if someone says this question out loud, does Q pick the right row?" end to end, without
+the robot: each question is spoken by a TTS voice (`--voice piper` by default, fast and local; `voicetut:Hassan` is
+Egyptian and the harder, more realistic test), the audio goes through the same cleaning and recogniser as the live
+pipeline (`--model cohere`: high-pass, spectral gate, Cohere transcribe-arabic + Sygma, hallucination filter), the
+transcript through the wake-word split and `q_yanshee.best_answer`, and the row is compared with the expected title
+(a case-insensitive substring; `(fallback)` = no row; an expected row the brain does not have is reported as "no such
+row" and not scored). Cases come from a tab-separated file (`tools/cases_712.tsv`: the 17 demo-day questions in
+several spoken forms plus existing rows and chatter) and/or `--from-brain` (every row's own Arabic question). `--noise 15`
+mixes hall noise at that SNR, `--speed 1.1` a faster speaker, `--repeat N` re-runs with fresh noise, `--only 712` and
+`--limit N` filter, `--json out.json` keeps the transcripts. Synthesised audio is cached in `~/.cache/q_spoken_eval/`;
+below 5000 MiB of free GPU memory (the live pipeline is probably running) the recogniser goes to the CPU unless
+`--device cuda` is given.
+
+    python3 tools/spoken_eval.py --brain Q_Brain_Brief_Yanshee_ar.md --cases tools/cases_712.tsv --from-brain --voice voicetut:Hassan --noise 15 --json out.json
