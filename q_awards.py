@@ -56,7 +56,15 @@ CLAP_FALLBACK = "wave both"
 TRIGGERS = (u"يلا نكرم الفريق", u"نكرم الفريق", u"نبدأ التكريم", u"نبدأ توزيع الجوائز", u"يلا نوزع الجوائز", u"نوزع الجوائز",
             u"نعلن الجوائز", u"يلا نعلن الأسماء", u"نعلن الأسماء", u"ابدأ التكريم", u"ابدأ الجوائز", u"ابدأ توزيع الجوائز",
             u"مراسم التكريم", u"يلا نبدأ الجوائز", "let's announce", "start the awards", "start the ceremony",
-            "announce the awards", "announce the winners")       # not "نبدأ الحفل": the MC opens the evening with it
+            "announce the awards", "announce the winners",
+            # 7 Dec 2026: "ماشي يلا بينا نوزع الجايز" was dropped (Cohere wrote الجوايز as الجايز: AWARD_WORD below); more of the
+            # MC's ways of saying it, all with two content words so that the hall's bare "يلا" never starts anything
+            u"نبدأ التوزيع", u"ابدأ التوزيع", u"نبدأ تكريم الفريق", u"تكريم الفريق", u"نكرم الزملاء",
+            u"نكرم الناس", u"نعلن الفايزين", u"نعلن اسماء الفايزين", u"نسلم الجوائز", u"ندي الجوائز", u"تسليم الجوائز",
+            u"يلا توزيع الجوائز", u"توزيع الجوائز يلا", u"نوزع التكريم", u"نوزع الجوائز بقى", u"نوزع الشهادات",
+            u"نبدأ الشهادات", u"نعلن النتايج", "let's start the awards", "let's give the awards", "start the prizes", "give out the awards")
+# The recogniser's spellings of الجوائز / الجوايز (stem جوايز) and التكريم, folded before the phrases are looked for
+AWARD_WORD = {u"جايز": u"جوايز", u"جوايظ": u"جوايز", u"جوائظ": u"جوايز", u"جواز": u"جوايز", u"جوازات": u"جوايز", u"تكريمات": u"تكريم"}
 NOT_TRIGGER = (u"قبل", "before", u"مش", u"لسه", "not", u"بعد ما", "after")   # "قبل ما نبدأ توزيع الجوائز" is a question (712 Q16), not the start
 QUESTION_STEMS = frozenset([q.stem(w) for w in q.QWORDS] + [u"هل", u"ولا"])   # "هل نبدأ التكريم؟", "خلصنا التكريم ولا لسه؟": questions, not commands
 QUESTION_MARKS = (u"؟", "?")
@@ -124,6 +132,12 @@ def load(path):
 
 
 # ---------------------------------------------------------------- what is heard
+def _fold(stems_):
+    """The stems with the recogniser's spellings of the award words folded (AWARD_WORD): "نوزع الجايز" == "نوزع الجوايز". For the
+    start cue only: "جايز" is also the stem of the singular "جائزة" of the tier names, which goto_tier matches as said."""
+    return [AWARD_WORD.get(w, w) for w in stems_]
+
+
 def _contains(text_stems, phrase):
     ps = q.stems(phrase)
     n = len(ps)
@@ -162,7 +176,7 @@ def is_trigger(text):
     if len(q.content_words(rest)) < 2:
         return False
     st = _command_guard(text)
-    return st is not None and any(_contains(st, t) for t in TRIGGERS)
+    return st is not None and any(_contains(_fold(st), t) for t in TRIGGERS)
 
 
 def _only(text, phrases):

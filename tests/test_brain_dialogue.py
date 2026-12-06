@@ -294,7 +294,7 @@ def test_rows_are_well_formed(path):
         elif n <= 16:
             assert r["tv"] == "q_identity.mp4 loop", r["title"]   # the stage screen shows the Cube logo
         else:
-            assert r["tv"] == "" and r["answer"].startswith("[[slide:dialogue/q17_team.mp4]]"), r["title"]  # the team photo + the finale's music
+            assert r["tv"] == "" and r["answer"].startswith("[[slide:q_finale.mp4]]"), r["title"]  # the Cube finale (the team photo was tried on 7 Dec and dropped)
         spoken = q.strip_markers(r["answer"])          # rows with markers are never trimmed; count the spoken words
         assert q.MAX_WORDS >= len(spoken.split()), (r["title"], len(spoken.split()))
         assert 8 <= len(r["kws"]) <= 200, (r["title"], len(r["kws"]))

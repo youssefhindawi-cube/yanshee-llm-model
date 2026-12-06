@@ -81,11 +81,17 @@ def test_load_sorts_by_order_and_checks_awards(tmp_path):
 def test_trigger_phrases():
     for s in (u"يلا نكرم الفريق", u"نبدأ التكريم", u"نبدأ توزيع الجوائز", u"يلا نوزع الجوائز", u"نعلن الجوائز", u"يلا نعلن الأسماء", u"ابدأ التكريم",
               u"ابدأ الجوائز", u"مراسم التكريم", "let's announce", "start the awards", u"يا كيو نبدأ التكريم", u"يلا يا كيو نبدأ التكريم بقى",
-              u"طيب نبدأ توزيع الجوائز", "ok Q let's announce the awards"):
+              u"طيب نبدأ توزيع الجوائز", "ok Q let's announce the awards",
+              # 7 Dec 2026, live: "الجوايز" heard as "الجايز"; and more of the MC's phrasings
+              u"ماشي يلا بينا نوزع الجايز", u"يلا بينا نوزع الجوايز", u"يلا نوزع الجايزه", u"نبدأ توزيع الجواز", u"ماشي نبدأ التوزيع",
+              u"نعلن الفايزين", u"يلا نسلم الجوائز", u"نبدأ تكريم الفريق",
+              u"يلا يا كيو نوزع الجايز", "ok let's give the awards"):
         assert A.is_trigger(s), s
     for s in (u"الجوائز على الطاولة", u"قبل توزيع الجوائز", u"عايز حاجه مننا قبل ما نبدا توزيع الجوائز", u"الجوائز", u"التكريم", u"جوائز",
               u"مين اسس كيوب", u"احكيلي عن الاسكندرية", u"مش هنبدأ التكريم دلوقتي", u"بعد ما نبدأ التكريم", "the awards", "", u"يا كيو",
               u"نبدأ الحفل", u"يلا نبدأ الحفل",                                      # the MC opens the evening with it: too generic
+              u"يلا", u"يلا بينا", u"ماشي يلا", u"نوزع", u"الجايز", u"يلا بينا نتصور", u"يلا بينا نتعشى", u"جايز نبدأ بعدين",   # hall talk
+              u"عايز حاجة قبل ما نوزع الجايز", u"قبل تكريم الفريق", u"يلا التكريم", u"يلا بينا نوزع",   # one content word: the rule                 # 712 Q16 with the recogniser's spelling
               u"هل نبدأ التكريم؟", u"نكرم الفريق إمتى؟", u"نبدأ التكريم ولا نستنى", u"هل نبدأ التكريم", "when do we start the awards?"):   # questions
         assert not A.is_trigger(s), s
     assert A.is_question(u"خلص التكريم؟") and A.is_question(u"نكرم الفريق إمتى") and A.is_question(u"خلصنا ولا لسه") and not A.is_question(u"يلا نكرم الفريق")

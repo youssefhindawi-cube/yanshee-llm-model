@@ -6,7 +6,7 @@ From a picture (any format Pillow reads, AVIF included), centred on a 16:9 canva
     python3 scripts/build_tv_media.py IMAGE [--out tv_media/welcome.mp4] [--secs 12] [--bg white|blur] [--music default]
 
 The 712 dialogue pictures (tv_media/dialogue/qNN_src.jpg -> qNN.mp4, the TV column of rows 712 Q02/03/06/07/09/13, and
-q17_team.mp4 with the finale's music, the first slide of 712 Q17): see tv_media/dialogue/README.md for the commands.
+an image with the finale's music, --music default): see tv_media/dialogue/README.md for the commands.
 
 The three show scenes in the Cube brochure's theme (charcoal, Cube red, the diagonal-line graphic, Bebas Neue / Tajawal
 type) around the Cube Consultants logo: the mark (red square, white triangle) is drawn here to the profile's proportions,

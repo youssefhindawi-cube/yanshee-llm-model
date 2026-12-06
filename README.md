@@ -95,7 +95,10 @@ Oman, Gaza, Libya, Vinhomes, Majarra, Grozny, Zomra, Boardwalk, Red Hills, Vorte
 Al Mutlaq, Sahara School, National Theatre, Tarboul, Luxor, Egypt Palace, Damietta, the Palestinian Embassy, Lujain).
 "آخر مشروع / المشروع الحالي" point to ALEX 2040 (`Latest project`); "مشاريعكم / بورتفوليو / أعمالكم" list the
 portfolio (`Past work`); "عملاءكم / بتشتغلوا مع مين" are answered by `Clients` (they left the guard row, which keeps
-prices, contracts, tenders, safety, codes and permits for a human).
+prices, contracts, tenders, safety, codes and permits for a human). A guard word heard inside one of the 17 scripted
+712 questions does not take the question away: a `712 Q` row matched at `GUARD_OVERRIDE` (0.8) or better keeps its
+answer (live on 7 Dec 2026 Cohere wrote "كيوب" as "كيو كود" and the building code took Q10 to the hand-off; `ASR_PHRASES`
+also folds that two-word spelling back into كيوب).
 
 The slides are 25 s H.264 clips of the deck pages: `tv_media/alex/alex_pNN.mp4` (ALEX 2040 vision deck, 95 pages) and
 `tv_media/cube/cube_pNN.mp4` (company profile, 80 pages), with a `manifest.md` in each folder describing every page.

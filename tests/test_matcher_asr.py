@@ -217,3 +217,19 @@ def test_alex_rows_reach_their_rows_with_the_recognisers_spellings():
         assert not q.has_trigger(text), text
         assert q.wake_split(text) == (False, text), text
         assert "712" not in q.best_answer(text, rules, fb)[0], text
+
+
+def test_q10_survives_the_company_heard_as_two_words_7_dec():
+    """Live on 7 Dec 2026 Cohere wrote "إيه أصعب حاجة اتعلمتها في كيوب؟" as "ما هي أصعب حاجة تعلمتها في كيو كود؟" and the
+    building "كود" of the prices/safety guard row took the question away from Q10. The two-word spelling is folded back
+    into كيوب, and a scripted 712 row matched at GUARD_OVERRIDE or better keeps its answer over a guard word."""
+    rules, fb = q.load_brain(BRAIN_AR)
+    assert q.norm("كيو كود") == " كيوب "
+    for s in ["ما هي أصعب حاجة تعلمتها في كيو كود؟", "ايه اصعب حاجة تعلمتها في كيو كود", "اصعب حاجة تعلمتها في كيو كود",
+              "اصعب حاجه اتعلمتها في كيو كود يا كيو", "يا كيو ايه اصعب حاجه اتعلمتها في كيو كود"]:
+        assert q.best_answer(s, rules, fb)[0].startswith("712 Q10"), s
+    # the guard still protects what it is for
+    for s in ["المشروع ده هيتكلف كام", "عندكم كود البناء", "التصميم بكام يا كيو", "فيه امان في الموقع"]:
+        assert q.best_answer(s, rules, fb)[0].startswith("Projects / prices"), s
+    # a guard word inside a loosely scripted sentence does not open the 712 rows
+    assert q.best_answer("كيوب بكام سنة", rules, fb)[0].startswith("Projects / prices")

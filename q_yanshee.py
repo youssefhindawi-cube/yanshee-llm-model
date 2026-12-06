@@ -65,6 +65,7 @@ ASR_FIXES = {u"ميم": u"مين", u"يكيوب": u"كيوب",   # "ميم كي�
              u"كايو": u"كيو",                      # Cohere's usual spelling of the name after "يا" (tools/cases_712_calls.tsv, 6 Dec 2026)
              u"كم": u"كام",                        # the MSA "how many" for "كام" ("كم فندق", tools/cases_alex_calls.tsv, 7 Dec 2026)
              u"ربوت": u"روبوت"}                    # "ربوت افتتاحية العرض" (7 Dec 2026); ROBOT accepts it as a trigger too
+ASR_PHRASES = {u" كيو كود ": u" كيوب "}            # Cohere heard the company as two words, "اتعلمتها في كيو كود" (live, 7 Dec 2026)
 
 
 def fix_letters(text):
@@ -172,7 +173,10 @@ def norm(text):
             if len(w) > 4 and w.startswith("ال") and w not in NO_STRIP:
                 w = w[2:]
         words.append(w)
-    return " " + " ".join(words) + " "
+    text = " " + " ".join(words) + " "
+    for a, b in ASR_PHRASES.items():
+        text = text.replace(a, b)
+    return text
 
 
 def trim_words(text, limit=MAX_WORDS):
@@ -441,11 +445,21 @@ def answer_text(r):
     return r["answer"] if has_markers(r["answer"]) else trim_words(r["answer"])
 
 
+GUARD_OVERRIDE = 0.8   # a scripted "712 Q" row matched this well keeps its answer even when a guard word was heard
+
+
 def best_answer(question, rules, fallback):
     qs = stems(question)
-    # safety first: price / safety / project questions always go to the human-hand-off answer
+    # safety first: price / safety / project questions always go to the human-hand-off answer ... unless the sentence is
+    # plainly one of the scripted 712 questions: the recogniser wrote "كيوب" as "كيو كود" (7 Dec 2026) and the building
+    # "كود" of the guard row took "أصعب حاجة اتعلمتها في كيوب" away from Q10. The scripted questions are known in full.
     for r in rules:
         if r["guard"] and guard_hit(r, qs):
+            scripted = [(row_score(x, qs), x) for x in rules if not x["guard"] and "712 Q" in x["title"]]
+            scripted = [(k, x) for k, x in scripted if k[0] >= GUARD_OVERRIDE]
+            if scripted:
+                k, x = max(scripted, key=lambda t: t[0])
+                return x["title"], answer_text(x)
             return r["title"], answer_text(r)
     best, best_key = None, None
     for r in rules:
