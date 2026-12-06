@@ -16,6 +16,8 @@ sys.path.insert(0, ROOT)
 import q_gestures  # noqa: E402
 import q_yanshee as q  # noqa: E402
 
+PICTURED = (2, 3, 6, 7, 9, 13, 16)      # 712 rows whose TV shows the director's picture (tv_media/dialogue/)
+
 AR_MD = os.path.join(ROOT, "Q_Brain_Brief_Yanshee_ar.md")
 EN_MD = os.path.join(ROOT, "Q_Brain_Brief_Yanshee.md")
 GESTURE = re.compile(r"\[\[\s*gesture\s*:\s*([^\]]+?)\s*\]\]")
@@ -281,10 +283,12 @@ def test_rows_are_well_formed(path):
     for r in rows:
         assert not r["guard"]
         n = int(r["title"].split("712 Q")[1][:2])
-        if n <= 16:
-            assert r["tv"] == "q_identity.mp4 loop", r["title"]   # the stage screen shows Q's own visual identity
+        if n in PICTURED:                                   # 7 Dec 2026: the director's picture for the question (tv_media/dialogue/)
+            assert r["tv"] == "dialogue/q%02d.mp4 loop" % n, r["title"]
+        elif n <= 16:
+            assert r["tv"] == "q_identity.mp4 loop", r["title"]   # the stage screen shows the Cube logo
         else:
-            assert r["tv"] == "" and r["answer"].startswith("[[slide:q_finale.mp4]]"), r["title"]  # the finale clip + music
+            assert r["tv"] == "" and r["answer"].startswith("[[slide:dialogue/q17_team.mp4]]"), r["title"]  # the team photo + the finale's music
         spoken = q.strip_markers(r["answer"])          # rows with markers are never trimmed; count the spoken words
         assert q.MAX_WORDS >= len(spoken.split()), (r["title"], len(spoken.split()))
         assert 8 <= len(r["kws"]) <= 200, (r["title"], len(r["kws"]))

@@ -3,7 +3,10 @@
 
 From a picture (any format Pillow reads, AVIF included), centred on a 16:9 canvas with a fade in, a slow zoom and a fade out:
 
-    python3 scripts/build_tv_media.py IMAGE [--out tv_media/welcome.mp4] [--secs 12] [--bg white]
+    python3 scripts/build_tv_media.py IMAGE [--out tv_media/welcome.mp4] [--secs 12] [--bg white|blur] [--music default]
+
+The 712 dialogue pictures (tv_media/dialogue/qNN_src.jpg -> qNN.mp4, the TV column of rows 712 Q02/03/06/07/09/13, and
+q17_team.mp4 with the finale's music, the first slide of 712 Q17): see tv_media/dialogue/README.md for the commands.
 
 The three show scenes in the Cube brochure's theme (charcoal, Cube red, the diagonal-line graphic, Bebas Neue / Tajawal
 type) around the Cube Consultants logo: the mark (red square, white triangle) is drawn here to the profile's proportions,
@@ -26,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MEDIA = os.path.join(ROOT, "tv_media")
@@ -209,13 +212,7 @@ def encode(frames, n, out, music=None, music_secs=None, fade_out=4.0, lufs=-16.0
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (W, H),
            "-r", str(FPS), "-i", "-"]
     if music:
-        secs = music_secs or n / float(FPS)
-        measured = measure_loudness(music, secs)
-        af = ("atrim=0:%.3f,asetpts=PTS-STARTPTS,loudnorm=I=%.1f:TP=-1.5:LRA=11:measured_I=%s:measured_TP=%s:measured_LRA=%s:"
-              "measured_thresh=%s:offset=%s:linear=true,afade=t=in:st=0:d=2,afade=t=out:st=%.3f:d=%.3f"
-              % (secs, lufs, measured["input_i"], measured["input_tp"], measured["input_lra"], measured["input_thresh"],
-                 measured["target_offset"], secs - fade_out, fade_out))
-        cmd += ["-i", music, "-filter:a", af, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+        cmd += music_args(music, music_secs or n / float(FPS), fade_out, lufs)
     cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-level", "4.1",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
     if music:
@@ -227,6 +224,17 @@ def encode(frames, n, out, music=None, music_secs=None, fade_out=4.0, lufs=-16.0
     p.stdin.close()
     if p.wait() != 0:
         sys.exit("ffmpeg failed")
+
+
+def music_args(music, secs, fade_out=4.0, lufs=-16.0):
+    """ffmpeg input + audio filter for a music bed under `secs` s of video: trimmed, loudness-normalised, 2 s fade in,
+    `fade_out` s fade out, AAC stereo."""
+    measured = measure_loudness(music, secs)
+    af = ("atrim=0:%.3f,asetpts=PTS-STARTPTS,loudnorm=I=%.1f:TP=-1.5:LRA=11:measured_I=%s:measured_TP=%s:measured_LRA=%s:"
+          "measured_thresh=%s:offset=%s:linear=true,afade=t=in:st=0:d=2,afade=t=out:st=%.3f:d=%.3f"
+          % (secs, lufs, measured["input_i"], measured["input_tp"], measured["input_lra"], measured["input_thresh"],
+             measured["target_offset"], secs - fade_out, fade_out))
+    return ["-i", music, "-filter:a", af, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
 
 
 def measure_loudness(music, secs):
@@ -373,12 +381,19 @@ def build_scene(scene, out=None, secs=None, music=None):
 
 
 def build_from_image(a):
-    im = Image.open(a.image).convert("RGB")
-    bg = a.bg or corner_colour(im)
+    im = ImageOps.exif_transpose(Image.open(a.image)).convert("RGB")
     BW, BH = 3840, 2160                                 # build at 4K so the zoom has no visible stepping at 1080p
-    scale = min(BW * a.fill / im.width, BH * 0.85 / im.height)
+    blur = (a.bg or "").lower() == "blur"
+    bg = (0, 0, 0) if blur else (a.bg or corner_colour(im))
+    scale = min(BW * a.fill / im.width, BH * (0.94 if blur else 0.85) / im.height)
     art = im.resize((round(im.width * scale), round(im.height * scale)), Image.LANCZOS)
-    canvas = Image.new("RGB", (BW, BH), bg)
+    if blur:                                            # the picture itself, blown up to cover the screen, blurred and darkened
+        cover = max(BW / float(im.width), BH / float(im.height))
+        back = im.resize((round(im.width * cover), round(im.height * cover)), Image.BILINEAR)
+        back = back.crop(((back.width - BW) // 2, (back.height - BH) // 2, (back.width - BW) // 2 + BW, (back.height - BH) // 2 + BH))
+        canvas = Image.blend(back.filter(ImageFilter.GaussianBlur(90)), Image.new("RGB", (BW, BH), (0, 0, 0)), 0.55)
+    else:
+        canvas = Image.new("RGB", (BW, BH), bg)
     canvas.paste(art, ((BW - art.width) // 2, (BH - art.height) // 2))
 
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
@@ -393,9 +408,11 @@ def build_from_image(a):
         vf = ("zoompan=z='1+%f*on/%d':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=%d:s=1920x1080:fps=%d,"
               "fade=t=in:st=0:d=1.2:color=%s,fade=t=out:st=%.2f:d=1:color=%s,format=yuv420p"
               % (a.zoom, n, n, FPS, hexbg, a.secs - 1.0, hexbg))
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-loop", "1", "-framerate", str(FPS), "-i", src, "-vf", vf,
-               "-frames:v", str(n), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high",
-               "-level", "4.1", "-pix_fmt", "yuv420p", "-movflags", "+faststart", a.out]
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-loop", "1", "-framerate", str(FPS), "-i", src]
+        if a.music:
+            cmd += music_args(first_music() if a.music == "default" else a.music, a.secs)
+        cmd += ["-vf", vf, "-frames:v", str(n), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high",
+                "-level", "4.1", "-pix_fmt", "yuv420p", "-movflags", "+faststart"] + (["-shortest"] if a.music else []) + [a.out]
         if subprocess.call(cmd) != 0:
             sys.exit("ffmpeg failed")
     print("video: %s (%d KB, %.0f s)\nstill: %s" % (a.out, os.path.getsize(a.out) // 1024, a.secs, still))
@@ -407,10 +424,11 @@ def main():
     ap.add_argument("--scene", choices=["welcome", "identity", "finale", "all"], help="build one of the show scenes instead")
     ap.add_argument("--out", default=None, help="output .mp4 (default tv_media/welcome.mp4, or the scene's file)")
     ap.add_argument("--secs", type=float, default=None, help="video length (default 12 s; scenes: 12 / 60 / 75)")
-    ap.add_argument("--music", default=None, help="finale: the music file (default: the first .mp3 in tv_media/music/)")
+    ap.add_argument("--music", default=None, help="the music file under the finale, or under an image clip ('default': the first .mp3 in tv_media/music/)")
     ap.add_argument("--zoom", type=float, default=0.08, help="image clips: how much it grows over the clip (default 0.08 = 8%%)")
     ap.add_argument("--fill", type=float, default=0.75, help="image clips: share of the screen width the image takes (default 0.75)")
-    ap.add_argument("--bg", default=None, help="image clips: canvas colour, e.g. white or #102030 (default: the image's corner colour)")
+    ap.add_argument("--bg", default=None, help="image clips: canvas colour, e.g. white or #102030 (default: the image's corner colour), "
+                                          "or 'blur': the picture itself blown up, blurred and darkened behind it (portrait photos)")
     a = ap.parse_args()
     if a.scene:
         for scene in (["welcome", "identity", "finale"] if a.scene == "all" else [a.scene]):
