@@ -15,7 +15,7 @@ built around it. Private: `Q_Brain_Brief_Yanshee.md` / `.pdf` contain an interna
 | `asr/tts_backends.py` | The voices behind one interface: `voicetut[:Speaker]` (VoiceTut-TTS, local Egyptian, 19 speakers: 12 male, 7 female), `munsit[:Voice]` (Munsit Faseeh cloud TTS, Fusha/Gulf voices only), `piper[:voice]` (offline baseline). `python3 asr/tts_backends.py voicetut:Hassan "النص" out.wav` makes a file. |
 | `asr/robot_audio.py` | The Yanshee's microphone and speakers over the network for the live pipeline (`live_arabic_web.py --robot IP`): ssh to the robot, `arecord` streams its mic to the PC, a small player on the Pi sounds Q's replies, mic gated while Q talks. Also `--record`, `--play`, `--latency`, `--volume` on their own. |
 | `asr/panic_key.py` | The panic key for the show: Esc (or `--panic-key ctrl+alt+q`, ...) pressed anywhere on the laptop stops Q at once (pynput global listener); the key spec, the listener, the voice wrapper that ends a reply being synthesised, the 2 s cooldown check. What a panic does is `live_arabic_web.panic_stop()`. See [Panic key](#panic-key). |
-| `q_awards.py` | The awards ceremony of the 712 forum: Q calls the 54 recipients one by one while the TV shows each one's clip (`tv_media/awards/awards.json`). The state machine (off → armed → running → done), the trigger / next / previous vocabulary and the composed line per recipient; hooked into `live_arabic_web.py` (flags `--awards`, → / ← keys, the page's Awards box, `POST /awards`). See [Awards ceremony](#awards-ceremony). |
+| `q_awards.py` | The awards ceremony of the 712 forum: Q calls the 63 recipients one by one while the TV shows each one's clip (`tv_media/awards/awards.json`). The state machine (off → armed → running → done), the trigger / next / previous vocabulary and the composed line per recipient; hooked into `live_arabic_web.py` (flags `--awards`, → / ← keys, the page's Awards box, `POST /awards`). See [Awards ceremony](#awards-ceremony). |
 | `asr/voicetut_worker.py` | VoiceTut runs in its own virtual environment (it needs transformers 5); this worker is started by `tts_backends.py` and streams sentences back over a pipe. |
 | `scripts/setup_voicetut.sh` | Creates `~/.venvs/voicetut` (OmniVoice + voicetut-tts, sharing the laptop's CUDA PyTorch) and fetches the 2.5 GB model. |
 | `asr/tts_samples/` | The same Q greeting spoken by every voice tested (listen before choosing). |
@@ -453,7 +453,7 @@ and TV; no listener is started, nothing reaches a robot).
 
 ## Awards ceremony
 
-At the end of the 712 forum dialogue Q hands out the awards: 54 recipients in 8 awards, called **prize tier by prize
+At the end of the 712 forum dialogue Q hands out the awards: 63 recipients in 8 awards, called **prize tier by prize
 tier** (certificates, medals, trophies, big trophies, then the two awards announced on stage; inside a tier award by
 award, inside an award CDS, CTS, OPET, Management), each with a 30 s clip on the TV (`tv_media/awards/`, made by
 `scripts/build_awards_media.py` from the sheet: `awards.json` with the tiers, the awards and the recipients in call
@@ -519,7 +519,7 @@ award's name. The tier lines are `q_awards.TIER_SAY` (شهادات التقدي�
 
 Studio phrases: CDS → استوديو التصميم, CTS → الاستوديو التقني, OPET → أوبت, Management → الإدارة, All departments → على
 مستوى الشركة كلها; categories: Individual → للأفراد, Managers → للمديرين, Best department achievement → لأفضل إنجاز قسم,
-Best department film → لأفضل فيلم قسم. A **tbd** row (the two awards announced on stage, orders 53 and 54) casts its
+Best department film → لأفضل فيلم قسم. A **tbd** row (the two awards announced on stage, orders 62 and 63) casts its
 suspense clip (`awards/53_tbd_keystone.mp4`, `54_tbd_frame.mp4`; after the stage tier's card and the award's card, which
 always change for those two) and says "جائزة حجر الزاوية، كأس وشهادة كبرى… ⏸ والفائز يُعلن على المسرح!"; a tbd row
 without a clip keeps the card. The clap (`[[gesture:clap]]`; `wave both` when the gesture layer does not know

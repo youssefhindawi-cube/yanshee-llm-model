@@ -19,13 +19,13 @@ JSON_PATH = os.path.join(MEDIA, "awards", "awards.json")
 XLSX = B.DEFAULT_XLSX
 
 AWARD_ORDER = ["spark", "pillar", "compass", "rising_line", "first_light", "lighthouse", "keystone", "frame"]
-COUNTS = {"spark": 8, "pillar": 12, "compass": 8, "rising_line": 7, "first_light": 6, "lighthouse": 11,
+COUNTS = {"spark": 8, "pillar": 12, "compass": 8, "rising_line": 16, "first_light": 6, "lighthouse": 11,
           "keystone": 1, "frame": 1}
 TIER_ORDER = ["certificate", "medal", "trophy", "big_trophy", "stage"]
-TIER_COUNTS = {"certificate": 10, "medal": 13, "trophy": 23, "big_trophy": 6, "stage": 2}
+TIER_COUNTS = {"certificate": 19, "medal": 13, "trophy": 23, "big_trophy": 6, "stage": 2}
 TIER_NAMES = {"certificate": ("Certificates", "شهادات التقدير"), "medal": ("Medals", "الميداليات"), "trophy": ("Trophies", "الدروع"),
               "big_trophy": ("Big trophies", "الكؤوس"), "stage": ("Announced on stage", "يُعلن على المسرح")}
-STUDIOS = ["CDS", "CTS", "OPET", "Management", "Finance", "All departments"]
+STUDIOS = ["CDS", "CTS", "OPET", "Management", "Finance", "Site", "Admin", "IT", "All departments"]
 RECIPIENT_KEYS = {"order", "sheet_no", "tier", "tier_en", "tier_ar", "award", "studio", "name_en", "name_ar", "prize_en",
                   "prize_ar", "note_en", "note_ar", "photo", "clip", "tbd"}
 ARABIC = re.compile(r"^[ء-يً-ْٰ ]+$")   # letters, harakat, spaces
@@ -64,10 +64,10 @@ def test_eight_awards_in_order(data):
         assert a["card"] == "awards/card_%s.mp4" % a["id"]
 
 
-def test_54_recipients_with_the_keys(data):
+def test_63_recipients_with_the_keys(data):
     rs = data["recipients"]
-    assert len(rs) == 54                                      # 52 + the two Finance certificates added on 6 Dec 2026
-    assert [r["order"] for r in rs] == list(range(1, 55))
+    assert len(rs) == 63                                      # 52 + two Finance (6 Dec) + four Site, four Admin, one IT (7 Dec 2026)
+    assert [r["order"] for r in rs] == list(range(1, 64))
     for r in rs:
         assert set(r) == RECIPIENT_KEYS, r
         assert r["award"] in AWARD_ORDER and r["studio"] in STUDIOS
@@ -97,7 +97,7 @@ def test_order_is_tier_then_award_then_studio_then_sheet(data):
         if not groups or groups[-1][0] != (r["tier"], r["award"]):
             groups.append([(r["tier"], r["award"]), 0])
         groups[-1][1] += 1
-    assert groups == [[("certificate", "rising_line"), 2], [("certificate", "first_light"), 6], [("certificate", "lighthouse"), 2], [("medal", "compass"), 8],
+    assert groups == [[("certificate", "rising_line"), 11], [("certificate", "first_light"), 6], [("certificate", "lighthouse"), 2], [("medal", "compass"), 8],
                       [("medal", "rising_line"), 5], [("trophy", "spark"), 8], [("trophy", "pillar"), 12], [("trophy", "lighthouse"), 3],
                       [("big_trophy", "lighthouse"), 6], [("stage", "keystone"), 1], [("stage", "frame"), 1]]
     # inside one (tier, award, studio) group the numbered sheet rows keep their order; unnumbered rows come last
@@ -113,7 +113,7 @@ def test_order_is_tier_then_award_then_studio_then_sheet(data):
 def test_tbd_rows_are_last(data):
     rs = data["recipients"]
     assert [r["award"] for r in rs if r["tbd"]] == ["keystone", "frame"]
-    assert [r["order"] for r in rs if r["tbd"]] == [53, 54]
+    assert [r["order"] for r in rs if r["tbd"]] == [62, 63]
     for r in rs:
         if r["tbd"]:
             assert r["name_en"] == "Winner to be announced"
@@ -246,7 +246,7 @@ def test_write_tsv_round_trip(tmp_path):
 @pytest.mark.skipif(not os.path.exists(XLSX), reason="the recipients spreadsheet is not on this machine")
 def test_sheet_matches_the_json(data):
     rows = B.read_sheet(XLSX)
-    assert len(rows) == 54
+    assert len(rows) == 63
     fresh = B.awards_json(B.build_recipients(rows, B.read_tsv(os.path.join(MEDIA, "awards", "names_ar.tsv"))))
     assert fresh["recipients"] == data["recipients"]
     assert fresh["awards"] == data["awards"]

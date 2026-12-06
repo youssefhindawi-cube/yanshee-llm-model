@@ -34,7 +34,7 @@ awards.json (version 2; q_awards.py and the tests code against it):
                      "name_en": "Mariam Mohamed Mohamed", "name_ar": "مريم محمد محمد",
                      "prize_en": "Certificate", "prize_ar": "شهادة تقدير",
                      "note_en": "", "note_ar": "", "photo": "awards/photos/01.jpg",
-                     "clip": "awards/01_mariam_mohamed_mohamed.mp4", "tbd": false}, ...]}   # 54, call order
+                     "clip": "awards/01_mariam_mohamed_mohamed.mp4", "tbd": false}, ...]}   # 63, call order
 """
 import argparse
 import hashlib
@@ -99,9 +99,10 @@ AWARDS = [
 ]
 AWARD_IDS = [a[0] for a in AWARDS]
 AWARD_BY_EN = {a[1].lower(): a[0] for a in AWARDS}
-STUDIO_ORDER = ["CDS", "CTS", "OPET", "Management", "Finance", "All departments"]
-STUDIO_AR = {"CDS": "CDS", "CTS": "CTS", "OPET": "OPET", "Management": "الإدارة", "Finance": "المالية", "All departments": "كل الأقسام"}
-STUDIO_CANON = {s.lower(): s for s in STUDIO_ORDER}   # the sheet writes "finance" in lower case
+STUDIO_ORDER = ["CDS", "CTS", "OPET", "Management", "Finance", "Site", "Admin", "IT", "All departments"]
+STUDIO_AR = {"CDS": "CDS", "CTS": "CTS", "OPET": "OPET", "Management": "الإدارة", "Finance": "المالية", "Site": "الموقع",
+             "Admin": "الشؤون الإدارية", "IT": "تكنولوجيا المعلومات", "All departments": "كل الأقسام"}
+STUDIO_CANON = {s.lower(): s for s in STUDIO_ORDER}   # the sheet writes "finance", "site", "admin" in lower case
 
 PRIZE_AR = {
     "Trophy + Certificate": "درع وشهادة",
@@ -134,6 +135,9 @@ DEPARTMENTS = {
     "OPET": ("OPET STUDIOS", "OPET", (118, 52, 140)),
     "Management": ("CUBE MANAGEMENT", "MANAGEMENT", (150, 104, 26)),
     "Finance": ("CUBE FINANCE", "FINANCE", (128, 44, 64)),
+    "Site": ("CUBE SITE TEAM", "SITE", (156, 72, 36)),
+    "Admin": ("CUBE ADMINISTRATION", "ADMIN", (70, 84, 142)),
+    "IT": ("CUBE IT", "IT", (24, 116, 130)),
     "All departments": ("ALL DEPARTMENTS", "CUBE", (104, 92, 92)),
 }
 
@@ -296,9 +300,9 @@ def find_photo(name, photos_dir):
 
 
 def build_recipients(rows, tsv_table=None, photos_dir=None):
-    """The 54 calls in ceremony order: by prize tier (TIERS order: certificates, medals, trophies, big trophies, the two
+    """The 63 calls in ceremony order: by prize tier (TIERS order: certificates, medals, trophies, big trophies, the two
     announced on stage), inside a tier award by award (AWARDS order), inside an award CDS, CTS, OPET, Management, Finance,
-    All departments, then sheet order. The TSV table wins over NAMES_AR / NOTES_AR."""
+    Site, Admin, IT, All departments, then sheet order. The TSV table wins over NAMES_AR / NOTES_AR."""
     tsv_table = tsv_table or {}
     items = []
     for i, d in enumerate(rows):
@@ -1349,12 +1353,15 @@ def main():
     orders, extras = parse_only(a.only)
     crops = read_crops(out)
     me = os.path.abspath(__file__)
+    crops_path = os.path.join(out, "crops.tsv")
+    crops_mtime = os.stat(crops_path).st_mtime if os.path.exists(crops_path) else 0   # an edited hand crop re-cuts its photo
     for r in recipients:
         if r["tbd"] or (orders is not None and r["order"] not in orders):
             continue
         dst = photo_for(r, out)
         crop = crop_for(crops, r)
-        if a.force or not os.path.exists(dst) or os.stat(dst).st_mtime < max(os.stat(r["_src"]).st_mtime, os.stat(me).st_mtime):
+        newer_than = max(os.stat(r["_src"]).st_mtime, os.stat(me).st_mtime, crops_mtime if crop else 0)
+        if a.force or not os.path.exists(dst) or os.stat(dst).st_mtime < newer_than:
             size = prep_photo(r["_src"], dst, crop)
             print("photo %02d %s <- %s (%dx%d)%s" % (r["order"], os.path.basename(dst), os.path.basename(r["_src"]), *size,
                                                       " [crops.tsv]" if crop else ""))

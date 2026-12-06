@@ -77,6 +77,7 @@ TIER_WORDS = {"certificate": (u"الشهادات", u"شهادات التقدير
               "stage": (u"جوائز المسرح", u"اللي هيتعلن على المسرح", "announced on stage", "the stage awards")}
 
 STUDIO_AR = {"cds": u"استوديو التصميم", "cts": u"الاستوديو التقني", "opet": u"أوبت", "management": u"الإدارة", "finance": u"قسم المالية",
+             "site": u"فريق الموقع", "admin": u"الشؤون الإدارية", "it": u"تكنولوجيا المعلومات",
              "all departments": u"على مستوى الشركة كلها", "all": u"على مستوى الشركة كلها", "company": u"على مستوى الشركة كلها"}
 CATEGORY_AR = {"individual": u"للأفراد", "managers": u"للمديرين", "best department achievement": u"لأفضل إنجاز قسم",
                "best department film": u"لأفضل فيلم قسم"}
