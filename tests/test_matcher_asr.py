@@ -182,3 +182,38 @@ def test_call_word_spellings_from_the_spoken_bench_6_dec():
                  u"الحكايات دي", u"عرفنا كيف نعمل", u"كيوب كي تكبر", u"لكي"):
         assert not q.has_trigger(text), text
         assert q.wake_split(text) == (False, text), text
+
+
+def test_alex_rows_reach_their_rows_with_the_recognisers_spellings():
+    """tools/spoken_eval.py --gate strict on tools/cases_alex_calls.tsv (VoiceTut Hassan through Cohere, 7 Dec 2026): what the
+    recogniser wrote for the call word and the Alex question words. Cohere writes "كيف" (no comma) and "كيفية" for "كيو،" before a
+    noun, "ربوت" for "روبوت", MSA "كم" for "كام", "Mini Q" and "Protocol Cube" in Latin letters, "كونسيبت", "الساحي" for "الساحل",
+    "يحلل" for "حلل". Each reaches its Alex row; the hall chatter below (about Alexandria, no call word) stays silent."""
+    import q_yanshee as q
+    rules, fb = q.load_brain("Q_Brain_Brief_Yanshee_ar.md")
+    cases = ((u"كايو الافتتاحية", "Alex opening"), (u"كيف افتتاحية العرض", "Alex opening"),       # "كيو،" heard as a bare "كيف"
+             (u"كيف؟ ابدأ المقدمة", "Alex opening"), (u"ربوت افتتاحية العرض", "Alex opening"),    # "روبوت" lost its و
+             (u"يكيوب آه افتتاحية العرض", "Alex opening"), (u"كي يحلل لنا المشروع", "Alex task 1"),
+             (u"الحوار مع Mini Q", "Alex task 5"), (u"Robot - الحوار مع Mini Q", "Alex task 5"),
+             (u"كيو، كم فندق؟", "Alex: hotels"), (u"كيف؟ كم فندق؟", "Alex: hotels"), (u"كم فندق؟ يا كايو!", "Alex: hotels"),
+             (u"يا كيوب آه كم فندق", "Alex: hotels"), (u"كيو Protocol Cube", "Alex: Cube's five principles"),
+             (u"كيف ارتفاع منسوب البحر؟", "Alex: sea level"), (u"كيف منطقة المعمورة", "Alex: Mamoura"),
+             (u"كيف منطقة بحري", "Alex: Bahari"), (u"كيفية مناطق المشروع", "Alex: the seven zones"),
+             (u"كايو نبدأ بإيه؟", "Alex: where to start"), (u"روبوت؟ كام شجرة؟", "Alex: trees"), (u"يا كيوب اه كام شجرة", "Alex: trees"),
+             (u"الساحي الاستثماري يا كايو", "Alex: the two coasts"), (u"يا كايو كونسيبت المشروع", "Alex: the concept"),
+             (u"ياكايو مشروع الإسكندرية", "Alex: what is it?"), (u"كايو: أعرض لنا مشروع الاسكندرية", "Alex full presentation"),
+             (u"آآآآ كايو المهمة التانية", "Alex task 2"), (u"كيو: خبرات كيوب السابقة", "Alex task 4"))
+    for text, want in cases:
+        assert q.has_trigger(text), text
+        addressed, rest = q.wake_split(text)
+        assert addressed, text
+        hit = q.best_answer(rest if rest else text, rules, fb)
+        assert hit and want in hit[0], (text, hit)
+    assert q.norm(u"كم فندق") == q.norm(u"كام فندق") and q.norm(u"ربوت") == q.norm(u"روبوت") and q.norm(u"Mini Q") == q.norm(u"ميني كيو")
+    # hall chatter about Alexandria and the show, no call word: not a trigger, and not a scripted (712) row either, so the
+    # strict gate drops it (tests/test_wake_gate.py); "كيف" is a trigger only at the start and only before a noun
+    for text in (u"مشروع الاسكندرية حلو", u"الكورنيش زحمة النهارده", u"رايحين اسكندرية بعد الحفلة", u"كيف حالك يا دكتور",
+                 u"كيف الحال", u"كيف كان العرض", u"المهمة التانية خلصت", u"العرض هيبدأ امتى", u"كم واحد جه", u"عرفنا كيف نعمل"):
+        assert not q.has_trigger(text), text
+        assert q.wake_split(text) == (False, text), text
+        assert "712" not in q.best_answer(text, rules, fb)[0], text

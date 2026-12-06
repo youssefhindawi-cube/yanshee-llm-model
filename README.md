@@ -813,6 +813,15 @@ today's brain and `WAKE` in seconds; `.agent_progress/trigger_pass.md` has the t
 (the "Who is Q? · 712 Q01" row counts as scripted since 6 Dec: the door looks for "712 Q" anywhere in the title; and a listed
 phrase heard whole, three words or longer, opens it even with one content word, for "انت عندك كام سنة" of Q09).
 
+The same pass was run on the ALEX 2040 rows on 7 Dec 2026 (`tools/cases_alex_calls.tsv`: 55 phrasings of the ~30 `Alex` rows in the
+five call-word forms, 275 cases; no bare form, since the Alex rows are answered only with the call word). New spellings folded in: a
+bare `كيف` / `كيفية` at the start before a noun for "كيو،" (not before حال, ال…, كان or a verb prefix: "كيف حالك" stays silent), `ربوت`
+for "روبوت", the MSA `كم` for "كام" (`ASR_FIXES`), `Mini Q` and `Protocol Cube` in Latin letters, `كونسيبت`, `الساحي`, `يحلل` as keywords.
+200 -> 215 / 275; the 60 left are call clips the recogniser dropped outright ("كيو،" alone is lost two times in three, "يا كيوب" two in
+five), which the strict gate must keep silent: call Q with "يا كيو" or "روبوت", or end the question with "يا كيو". Table of spellings,
+counts per form and the residue: `.agent_progress/alex_pass.md`; the test is
+`tests/test_matcher_asr.py::test_alex_rows_reach_their_rows_with_the_recognisers_spellings`.
+
 **The wake gate** (`--wake strict|lenient`, `--strict-wake` = `--wake strict`, `--no-wake` = answer everything):
 
 * `strict` (recommended for the show): Q answers only (a) a sentence with a trigger word in it, or (b) the sentence(s)

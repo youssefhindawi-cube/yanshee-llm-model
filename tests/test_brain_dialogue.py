@@ -202,6 +202,12 @@ def row(rules, tag):
     return rows[0]
 
 
+def words_of(text):
+    """The text with its punctuation taken out: since 7 Dec 2026 the answers carry delivery punctuation for the expressive
+    voice ("..." for a hanging beat, "!" on a punchline) that the printed script does not; the words must still match."""
+    return re.sub(u"[\\s.,،؛:!?؟…]+", " ", text).strip()
+
+
 def spoken_text(answer):
     """The answer without its gesture, slide and emotion markers and pauses, spaces collapsed: what the script printed."""
     answer = q.EMOTION.sub(" ", answer) if hasattr(q, "EMOTION") else answer
@@ -269,7 +275,7 @@ def test_the_dialogue_rows_come_first_and_the_old_who_is_q_row_is_merged(brain):
 @pytest.mark.parametrize("i", range(1, 18))
 def test_answer_is_the_script_verbatim(brain, i):
     r = row(brain[0], TITLES[i - 1])
-    assert spoken_text(r["answer"]) == SCRIPT[i - 1]
+    assert words_of(spoken_text(r["answer"])) == words_of(SCRIPT[i - 1])   # the words; the delivery punctuation may differ
     # and best_answer() hands the row back whole, markers included: nothing is trimmed away
     title, ans = q.best_answer(QUESTIONS[i - 1], brain[0], brain[1])
     assert ans == r["answer"], title
@@ -335,7 +341,7 @@ def test_gestures_fit_the_meaning(brain):
     assert gestures[1][0] in ("raise right", "wave", "wave both", "RaiseRightHand")        # introduces himself
     assert any(g in ("stretch", "H_Rise_B", "wave both") for g in gestures[2])             # came to help humans: open arms
     assert "talk" in gestures[3]                                                          # the five elements: small head turns
-    assert gestures[5] == ["head left"]                                                   # the salary joke
+    assert gestures[5][0] == "head left"                                                  # the salary joke (then a raised hand on the punchline)
     assert gestures[7][0] == "bow"                                                        # humble: still in primary school
     assert any(g in ("wave both", "Victory") for g in gestures[16])                       # leave me a place in the photo
     assert gestures[17][-1] == "bow" and any(g in ("Hug", "stretch") for g in gestures[17])  # the final message

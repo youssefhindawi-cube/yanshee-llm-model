@@ -56,13 +56,15 @@ NO_STRIP = {"الفين"}   # "الفين" is 2000 in speech ("سنة الفين
 # a ؟ after nearly every question and ، : . ... inside sentences.
 AR_PUNCT = re.compile(u"[\u060c\u060d\u061b\u061e\u061f\u066a-\u066d\u06d4\u06dd\u06de\u06e9\ufd3e\ufd3f]")
 # Brand names the recognisers sometimes write in Latin letters: one token each, both spellings match the same keyword.
-LATIN_NAMES = {"q": u"كيو", "cube": u"كيوب"}
+LATIN_NAMES = {"q": u"كيو", "cube": u"كيوب", "mini": u"ميني"}   # "الحوار مع Mini Q" (Alex task 5, 7 Dec 2026)
 # Letters the recogniser sometimes writes from the Persian/Urdu blocks (it heard "يا گيو" for "يا كيو"), folded to their
 # Arabic twins before anything else looks at the text; also a few whole-word mishearings of stage words (ASR_FIXES).
 FOREIGN_LETTERS = {u"گ": u"ك", u"ک": u"ك", u"ڪ": u"ك", u"ی": u"ي", u"ې": u"ي", u"ۀ": u"ه", u"ە": u"ه", u"ھ": u"ه", u"پ": u"ب",
                    u"چ": u"ج", u"ڤ": u"ف", u"ڨ": u"ق", u"ژ": u"ز", u"ٹ": u"ت", u"ڈ": u"د", u"ں": u"ن", u"ۓ": u"ي", u"ے": u"ي"}
 ASR_FIXES = {u"ميم": u"مين", u"يكيوب": u"كيوب",   # "ميم كيو" was heard for "مين كيو"; "يكيوب" for "يا كيو" and for "كيوب" (6 Dec 2026)
-             u"كايو": u"كيو"}                      # Cohere's usual spelling of the name after "يا" (tools/cases_712_calls.tsv, 6 Dec 2026)
+             u"كايو": u"كيو",                      # Cohere's usual spelling of the name after "يا" (tools/cases_712_calls.tsv, 6 Dec 2026)
+             u"كم": u"كام",                        # the MSA "how many" for "كام" ("كم فندق", tools/cases_alex_calls.tsv, 7 Dec 2026)
+             u"ربوت": u"روبوت"}                    # "ربوت افتتاحية العرض" (7 Dec 2026); ROBOT accepts it as a trigger too
 
 
 def fix_letters(text):
@@ -769,7 +771,7 @@ def selftest(rules, fallback):
 AR_LETTER = "[\u0621-\u063a\u0641-\u064a]"          # Arabic letters only (not ، ؟ or diacritics)
 GREETINGS_EN = r"(?:hey|hay|he|hi|hello|ok|okay)[ ,.!?-]*"
 ROBOT = re.compile(r"\b(?:%s)?robots?\b"
-                   r"|(?<!%s)(?:(?:يا|هاي|اهلا|أهلا|ya)\s*)?[وف]?(?:ال)?روبوت(?!%s)" % (GREETINGS_EN, AR_LETTER, AR_LETTER), re.I)
+                   r"|(?<!%s)(?:(?:يا|هاي|اهلا|أهلا|ya)\s*)?[وف]?(?:ال)?رو?بوت(?!%s)" % (GREETINGS_EN, AR_LETTER, AR_LETTER), re.I)
 WAKE = re.compile(r"\b%s(?:q|queue|cue|kew)\b"
                   r"|(?<!%s)(?:يا|ya)\s*q\b"
                   r"|\b(?:[a-z]{0,2}q[aeiou]?|kyu|kiu|kyo|kio|qiu|ikyu)\b"
@@ -779,7 +781,7 @@ WAKE = re.compile(r"\b%s(?:q|queue|cue|kew)\b"
                   r"|^\s*(?:يو|ايو|ياو|اكيو|اكي|يكو|كو)[ ,،؟]"
                   r"|(?<!%s)يكيوب?(?!%s)"
                   r"|(?<!%s)كايو(?!%s)"
-                  r"|^\s*(?:كيف[ ]?[,،؟?!.]|كي[ ,،])"
+                  r"|^\s*(?:كيف[ ]?[,،؟?!.]|كيف(?:يه|ية)?\s+(?!حال|ال|كان|كنت|[تنيأ])(?=\S)|كي[ ,،])"
                   r"|%s"
                   r"|(?<!%s)(?:يا|هاي|اهلا|أهلا|ya)\s*[كقت]ا?(?:\s*[يىو]){0,4}\s*ب?(?!%s)"
                   r"|(?<!%s)(?:يا|هاي|اهلا|أهلا|ya)\s*[كقت]ه(?!%s)"
