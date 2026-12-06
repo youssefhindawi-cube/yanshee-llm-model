@@ -652,6 +652,8 @@ screen (`q_identity.mp4 loop`) in the TV column of 712 Q01-Q16, and the finale: 
 (75 s: identity → dims to black → the letter Q fades in, with "Piano Cinematic Sad Dream Score" by echoes_of_lumen,
 Pixabay licence, embedded; the TV plays the music under Q's voice). NOTE: no Q mark exists in the company profile; the
 white ring + red Cube triangle is OUR design (scripts/build_tv_media.py q_mark()) until the director supplies one.
+6 Dec 2026: dropped. The three scenes now carry the Cube Consultants logo itself (cube_mark() drawn to the profile's
+proportions + the wordmark from tv_media/cube/key_cube_logo.png), as the director asked.
 Duration estimate: ~4 min of Q speech, ~10-11 min with the questions.
 
 Awards ceremony (`q_awards.py`, data `tv_media/awards/awards.json` built by scripts/build_awards_media.py from

@@ -12,7 +12,7 @@ the items marked **HW** have never run on the real robot or a TV and are what th
 | Panic key | Esc anywhere on the laptop: cuts the voice (robot + laptop), drops the queue, stops slides and the TV, lowers the arms. Page STOP button, `POST /stop`. Stop phrases (كفاية / خلاص / بس كده / stop) do the same by voice | `asr/panic_key.py`, README "Panic key" |
 | Awards ceremony | 52 people + 2 stage announcements (incl. the two Finance certificates added 6 Dec), called by prize tier: certificates → medals → trophies → big trophies → stage. Tier card, award card, photo clip with drum roll + applause; Q says award, prize, studio, the name, reads the note, then claps with both arms while an applause clip (`sounds/applause.wav`, 4.5 s) plays from Q's own speaker. Voice: "يا كيو يلا" / "يلا نكرم الفريق" to start, التالي / ارجع / award or tier name to jump, "اقفل التكريم" to end. Keys: → ← (also shift+→ ←), Esc once stops a call, Esc twice ends; a finished ceremony resumes at the next person | `q_awards.py`, `tv_media/awards/`, README "Awards ceremony" |
 | Clap gesture | `clap`, `clap x2`: arms forward, 1.4 claps/s for 4.2 s, MuJoCo-checked clearances, always opens the arms before lowering | `q_gestures.py`, `.agent_progress/clap.md` |
-| Visuals | Welcome clip in the brochure theme, 60 s identity loop, 75 s finale (dim to black, the Q mark, piano). Award frames: department tint + full name (CDS blue, CTS green, OPET violet with the OPET logo, Management gold), prize badge with pictogram, award in red, Arabic + English name; portraits framed on the face | `scripts/build_tv_media.py`, `scripts/build_awards_media.py` |
+| Visuals | Welcome clip in the brochure theme, 60 s identity loop, 75 s finale (dim to black, the Cube mark, piano). Award frames: department tint + full name (CDS blue, CTS green, OPET violet with the OPET logo, Management gold), prize badge with pictogram, award in red, Arabic + English name; portraits framed on the face | `scripts/build_tv_media.py`, `scripts/build_awards_media.py` |
 | Tools | Spoken bench (TTS → live recogniser → matcher): 173/181 = 95.6 %; PDF brief builder (19 pages); awards media builder | `tools/spoken_eval.py`, `scripts/build_brief_pdf.py` |
 | Final review fixes | Esc busy-clock, worker crash guard, held Esc, cut() race, laptop fallback when the robot speaker fails, loose award triggers, tbd clips, q_tv tests | FINDINGS §10m |
 
@@ -125,6 +125,6 @@ Mark each PASS / FAIL and note what happened. "Log" = the terminal running live_
 | E4 | 50 claps in a row (D run-through) | shoulder servos not hot to the touch; arms always return to rest |
 
 ## 4. Known decisions to confirm with the director
-- The Q mark on the welcome/finale screens is our own design (none in the brochure).
+- The welcome/identity/finale screens carry the Cube Consultants logo from the company profile (the Q mark was dropped on 6 Dec).
 - Big trophies (6 managers) are called after the plain trophies; the 2 stage awards last.
 - Names in Arabic: `tv_media/awards/names_ar.tsv` (review ميريل، عبدول، آلاء), then `python3 scripts/build_awards_media.py --data-only`.

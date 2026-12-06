@@ -6,14 +6,15 @@ From a picture (any format Pillow reads, AVIF included), centred on a 16:9 canva
     python3 scripts/build_tv_media.py IMAGE [--out tv_media/welcome.mp4] [--secs 12] [--bg white]
 
 The three show scenes in the Cube brochure's theme (charcoal, Cube red, the diagonal-line graphic, Bebas Neue / Tajawal
-type) and Q's mark (scripts/build_tv_media.py draws it: a white ring whose tail is the Cube triangle in red):
+type) around the Cube Consultants logo: the mark (red square, white triangle) is drawn here to the profile's proportions,
+the wordmark (CUBE CONSULTANTS / DESIGNS AND ENGINEERING CONSULTATION) comes from tv_media/cube/key_cube_logo.png:
 
-    python3 scripts/build_tv_media.py --scene welcome    # tv_media/welcome.mp4, 12 s: Arabic + English welcome, Cube logo, Q mark
-    python3 scripts/build_tv_media.py --scene identity   # tv_media/q_identity.mp4, 60 s loop: Q mark breathing on the brand background
-    python3 scripts/build_tv_media.py --scene finale     # tv_media/q_finale.mp4, 75 s with music: identity -> dims to black -> the letter Q
+    python3 scripts/build_tv_media.py --scene welcome    # tv_media/welcome.mp4, 12 s: Arabic + English welcome, the Cube mark and wordmark
+    python3 scripts/build_tv_media.py --scene identity   # tv_media/q_identity.mp4, 60 s loop: the Cube logo breathing on the brand background
+    python3 scripts/build_tv_media.py --scene finale     # tv_media/q_finale.mp4, 75 s with music: identity -> dims to black -> the Cube mark
     python3 scripts/build_tv_media.py --scene all
 
-Stills of each scene and the Q mark go to tv_media/_all/ (not synced to the robot). The finale's music is
+Stills of each scene and the mark go to tv_media/_all/ (not synced to the robot). The finale's music is
 tv_media/music/*.mp3 (see tv_media/music/README.md), normalised to -16 LUFS with a 2 s fade in and a 4 s fade out.
 """
 import argparse
@@ -63,32 +64,21 @@ def smoothstep(t):
     return t * t * (3 - 2 * t)
 
 
-def q_mark(size, ring=WHITE, tail=RED, gap=DARK):
-    """Q's mark: a white ring whose tail is the Cube triangle (the red square-and-triangle logo), pointing to 4:30.
-    Drawn 4x oversampled. Returns RGBA of size x size with transparent background; `gap` is the colour of the cut
-    between the ring and the triangle (make it the background colour, or None for no cut)."""
+def cube_mark(size, square=RED, tri=WHITE):
+    """The Cube Consultants mark as in the company profile: the red square with the white triangle outline. Proportions
+    measured on tv_media/cube/key_cube_logo.png (apex at 0.51 of the side, base at 0.73, half-width 0.225, stroke
+    0.03). Drawn 4x oversampled; RGBA of size x size, the square edge to edge."""
     s = size * 4
-    im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    im = Image.new("RGBA", (s, s), square + (255,))
     d = ImageDraw.Draw(im)
-    c = s / 2.0
-    r_out, stroke = 0.40 * s, 0.105 * s
-    d.ellipse((c - r_out, c - r_out, c + r_out, c + r_out), fill=ring + (255,))
-    r_in = r_out - stroke
-    d.ellipse((c - r_in, c - r_in, c + r_in, c + r_in), fill=(0, 0, 0, 0))
-
-    def tri(apex_r, base_r, half_w):
-        ang = math.radians(45)
-        dx, dy = math.cos(ang), math.sin(ang)
-        apex = (c + apex_r * dx, c + apex_r * dy)
-        bx, by = c + base_r * dx, c + base_r * dy
-        px, py = -dy, dx                                   # perpendicular
-        return [apex, (bx + half_w * px, by + half_w * py), (bx - half_w * px, by - half_w * py)]
-
-    apex_r, base_r, half_w = 0.54 * s, 0.24 * s, 0.10 * s
-    if gap is not None:
-        g = 0.012 * s
-        d.polygon(tri(apex_r + g * 1.4, base_r - g, half_w + g), fill=(0, 0, 0, 0))   # a thin cut between ring and tail
-    d.polygon(tri(apex_r, base_r, half_w), fill=tail + (255,))
+    cx, apex_y, base_y, half, stroke = 0.501 * s, 0.508 * s, 0.732 * s, 0.225 * s, 0.03 * s
+    outer = [(cx, apex_y), (cx - half, base_y), (cx + half, base_y)]
+    d.polygon(outer, fill=tri + (255,))
+    slant, base = math.hypot(half, base_y - apex_y), 2 * half
+    iy = (apex_y * base + 2 * slant * base_y) / (base + 2 * slant)            # the incentre
+    r_in = half * (base_y - apex_y) / ((2 * slant + base) / 2.0)             # the inradius
+    k = (r_in - stroke) / r_in                                               # shrink about the incentre by the stroke
+    d.polygon([(cx + (x - cx) * k, iy + (y - iy) * k) for x, y in outer], fill=square + (255,))
     return im.resize((size, size), Image.LANCZOS)
 
 
@@ -137,9 +127,9 @@ def brand_background(lines=True):
     return bg
 
 
-def cube_logo_on_dark(width):
+def lockup_on_dark():
     """The Cube Consultants lockup (tv_media/cube/key_cube_logo.png: red square + triangle, grey wordmark on white)
-    turned into an RGBA layer for a dark background: the red stays red, the grey becomes white."""
+    turned into an RGBA layer for a dark background at its native size: the red stays red, the grey becomes white."""
     src = os.path.join(MEDIA, "cube", "key_cube_logo.png")
     im = Image.open(src).convert("RGB")
     im = im.crop(im.point(lambda v: 255 if v > 60 else 0).convert("L").getbbox())    # drop the frame's black bars
@@ -152,11 +142,49 @@ def cube_logo_on_dark(width):
             if r > 150 and g < 120 and b < 120:          # the red square / wordmark "CUBE"
                 op[x, y] = RED + (255,)
             else:
-                lum = (r + g + b) // 3
-                op[x, y] = WHITE + (255 - lum,)
-    bbox = out.split()[3].getbbox()
-    out = out.crop(bbox)
-    return out.resize((width, round(out.height * width / float(out.width))), Image.LANCZOS)
+                lum = (r + g + b) // 3                     # the grey wordmark -> white; the off-white paper -> clear
+                op[x, y] = WHITE + (max(0, min(255, int(255 * (235 - lum) / 85.0))),)
+    return out.crop(out.split()[3].getbbox())
+
+
+def fit_width(layer, width):
+    return layer.resize((width, round(layer.height * width / float(layer.width))), Image.LANCZOS)
+
+
+def cube_logo_on_dark(width):
+    """The whole lockup, `width` wide."""
+    return fit_width(lockup_on_dark(), width)
+
+
+def cube_wordmark_on_dark(width):
+    """The lockup's wordmark only (CUBE in red, CONSULTANTS and the strapline in white), `width` wide: the rows under
+    the square (a row belongs to the square when it is red across more than 300 px; the "CUBE" letters never are)."""
+    im = lockup_on_dark()
+    px = im.load()
+    last = 0
+    for y in range(im.height):
+        if sum(1 for x in range(im.width) if px[x, y][:3] == RED and px[x, y][3] == 255) > 300:
+            last = y
+    y = last + 1
+    while y < im.height and any(px[x, y][3] for x in range(im.width)):   # the square's soft bottom edge: skip to a blank row
+        y += 1
+    words = im.crop((0, y, im.width, im.height))
+    return fit_width(words.crop(words.split()[3].getbbox()), width)
+
+
+LOCKUP_GAP, LOCKUP_WORDS = 0.22, 3.03   # the gap under the square and the wordmark's width, as fractions of the square's side
+
+
+def cube_lockup(mark_size):
+    """The mark drawn crisp (cube_mark) over the wordmark, spaced as in the profile's lockup; RGBA, and the mark's
+    centre (x, y) inside it."""
+    mark = cube_mark(mark_size)
+    words = cube_wordmark_on_dark(int(round(mark_size * LOCKUP_WORDS)))
+    gap = int(round(mark_size * LOCKUP_GAP))
+    out = Image.new("RGBA", (words.width, mark_size + gap + words.height), (0, 0, 0, 0))
+    out.paste(mark, ((words.width - mark_size) // 2, 0), mark)
+    out.paste(words, (0, mark_size + gap), words)
+    return out, (words.width / 2.0, mark_size / 2.0)
 
 
 def text_layer(text, fnt, fill, arabic=False):
@@ -211,22 +239,24 @@ def measure_loudness(music, secs):
 
 # ----------------------------------------------------------------------------------------------- the scenes
 
+IDENTITY_MARK = 360    # the square's side on the identity screen; the lockup (square + wordmark) is centred
+
+
 def identity_layers():
-    """The identity screen as (background RGB, Q mark layer, glow layer, caption layer) and the mark's centre."""
+    """The identity screen as (background RGB, lockup layer, glow layer, the lockup's top-left, the mark's centre)."""
     bg = brand_background()
-    mark = q_mark(520)
-    glow = glow_of(mark, 70)
-    cap = text_layer("Q  ·  CUBE CONSULTANTS", font("BebasNeue-Regular.ttf", 54), GREY)
-    return bg, mark, glow, cap
+    lockup, (mx, my) = cube_lockup(IDENTITY_MARK)
+    glow = glow_of(cube_mark(IDENTITY_MARK), 70)
+    x0, y0 = (W - lockup.width) // 2, (H - lockup.height) // 2
+    return bg, lockup, glow, (x0, y0), (x0 + mx, y0 + my)
 
 
 def identity_still(k_glow):
     """One frame of the identity screen with the glow at strength k_glow (0..1)."""
-    bg, mark, glow, cap = IDENTITY
+    bg, lockup, glow, (x0, y0), (cx, cy) = IDENTITY
     fr = bg.convert("RGBA")
-    paste_centre(fr, with_alpha(glow, 0.35 + 0.65 * k_glow), W / 2, H / 2 - 30)
-    paste_centre(fr, mark, W / 2, H / 2 - 30)
-    paste_centre(fr, cap, W / 2, H / 2 + 360)
+    paste_centre(fr, with_alpha(glow, 0.35 + 0.65 * k_glow), cx, cy)
+    fr.alpha_composite(lockup, (x0, y0))
     return fr.convert("RGB")
 
 
@@ -247,11 +277,11 @@ def identity_frames(secs):
 
 
 def finale_frames(secs, dim_start=3.0, dim_secs=20.0, q_in=(24.0, 31.0)):
-    """Identity screen for dim_start s, then the picture dims to near black over dim_secs s while a large luminous Q
-    fades in (q_in) and stays, breathing softly, to the end."""
+    """Identity screen for dim_start s, then the picture dims to near black over dim_secs s while a large luminous
+    Cube mark fades in (q_in) and stays, breathing softly, to the end."""
     lo, hi = identity_still(0.0), identity_still(1.0)
     black = Image.new("RGB", (W, H), (0, 0, 0))
-    big = q_mark(680, gap=(0, 0, 0))
+    big = cube_mark(560)
     big_glow = glow_of(big, 110)
     n = int(round(secs * FPS))
     q_scene = {}
@@ -260,7 +290,7 @@ def finale_frames(secs, dim_start=3.0, dim_secs=20.0, q_in=(24.0, 31.0)):
         fr = Image.blend(lo, hi, breath(t))
         if t > dim_start:
             k = smoothstep((t - dim_start) / dim_secs)        # 0 -> 1
-            fr = Image.blend(fr, black, k * 0.995)            # near black: the identity screen is gone before the Q comes
+            fr = Image.blend(fr, black, k * 0.995)            # near black: the identity screen is gone before the mark comes
         if t >= q_in[0]:
             a = smoothstep((t - q_in[0]) / (q_in[1] - q_in[0]))
             g = 0.45 + 0.55 * (0.5 - 0.5 * math.cos(2 * math.pi * (t - q_in[0]) / 12.0))
@@ -277,14 +307,14 @@ def finale_frames(secs, dim_start=3.0, dim_secs=20.0, q_in=(24.0, 31.0)):
 
 
 def welcome_frames(secs):
-    """Brand background, the Q mark breathing on the left, Arabic and English welcome and the Cube logo on the right."""
+    """Brand background, the Cube mark breathing on the left, Arabic and English welcome and the wordmark on the right."""
     bg = brand_background()
-    mark = q_mark(430)
+    mark = cube_mark(400)
     glow = glow_of(mark, 60)
     ar = text_layer("أهلاً وسهلاً", font("Tajawal-Bold.ttf", 170), WHITE, arabic=True)
     en = text_layer("WELCOME", font("BebasNeue-Regular.ttf", 190), RED)
     cap = text_layer("Q  ·  CUBE CONSULTANTS  ·  2026", font("BebasNeue-Regular.ttf", 50), GREY)
-    logo = cube_logo_on_dark(430)
+    logo = cube_wordmark_on_dark(640)
     rule = Image.new("RGBA", (560, 4), RED + (255,))
     n = int(round(secs * FPS))
     cx_mark, cx_text = 470, 1270
@@ -319,7 +349,7 @@ def build_scene(scene, out=None, secs=None, music=None):
         IDENTITY = identity_layers()
     stills = os.path.join(MEDIA, "_all")
     os.makedirs(stills, exist_ok=True)
-    q_mark(1024, gap=None).save(os.path.join(stills, "q_mark.png"))            # the mark on its own (transparent)
+    cube_mark(1024).save(os.path.join(stills, "cube_mark.png"))               # the mark on its own
     if scene == "welcome":
         out, secs = out or os.path.join(MEDIA, "welcome.mp4"), secs or 12.0
         frames = list(welcome_frames(secs))

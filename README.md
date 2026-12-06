@@ -234,15 +234,16 @@ action; a wake word that is a greeting ("هاي كيو", "hello Q") counts as th
 ### Show visuals and the finale
 
 The 7 Dec 2026 ceremony dialogue (rows `712 Q01`..`712 Q17`) has its own screen graphics, all in the company profile's
-theme (charcoal, Cube red, the brochure's thin diagonal-line graphic, Bebas Neue and Tajawal type) around **Q's mark**: a
-white ring whose tail is the Cube triangle in red (the profile has no Q logo, so `scripts/build_tv_media.py` draws this
-one; the mark alone is in `tv_media/_all/q_mark.png`). Three clips, all H.264 1920x1080 30 fps:
+theme (charcoal, Cube red, the brochure's thin diagonal-line graphic, Bebas Neue and Tajawal type) around the **Cube
+Consultants logo**: the mark (red square, white triangle) drawn by `scripts/build_tv_media.py` to the profile's proportions,
+the wordmark taken from `tv_media/cube/key_cube_logo.png` (the mark alone is in `tv_media/_all/cube_mark.png`). Three
+clips, all H.264 1920x1080 30 fps:
 
 | Clip | Length | What it shows | Where it is used |
 |---|---|---|---|
-| `tv_media/welcome.mp4` | 12 s | "أهلاً وسهلاً / WELCOME", the Q mark breathing, the Cube Consultants logo | the greeting row (as before); the old lettering clip is kept as `tv_media/_all/welcome_old.mp4` |
-| `tv_media/q_identity.mp4` | 60 s, loops seamlessly | Q's mark on the brand background with a slow breathing glow and a small "Q · Cube Consultants" | TV column of `712 Q01`..`Q16`: `q_identity.mp4 loop` |
-| `tv_media/q_finale.mp4` | 75 s, with music | the identity screen for 3 s, the picture dims to near black over 20 s, a large luminous Q fades in at 24-31 s and stays; piano track under it (2 s fade in, -16 LUFS, 4 s fade out) | `[[slide:q_finale.mp4]]` at the start of the `712 Q17` answer (the closing message: music, lights down, the letter Q) |
+| `tv_media/welcome.mp4` | 12 s | "أهلاً وسهلاً / WELCOME", the Cube mark breathing, the wordmark | the greeting row (as before); the old lettering clip is kept as `tv_media/_all/welcome_old.mp4` |
+| `tv_media/q_identity.mp4` | 60 s, loops seamlessly | the Cube logo (mark + wordmark) on the brand background with a slow breathing glow | TV column of `712 Q01`..`Q16`: `q_identity.mp4 loop` |
+| `tv_media/q_finale.mp4` | 75 s, with music | the identity screen for 3 s, the picture dims to near black over 20 s, a large luminous Cube mark fades in at 24-31 s and stays; piano track under it (2 s fade in, -16 LUFS, 4 s fade out) | `[[slide:q_finale.mp4]]` at the start of the `712 Q17` answer (the closing message: music, lights down, the letter Q) |
 
 ```bash
 python3 scripts/build_tv_media.py --scene all        # or: --scene welcome | identity | finale   (needs tv_media/_fonts/ and tv_media/music/)
@@ -799,6 +800,18 @@ The trigger is cut out before the brain matches ("يا كيو مكتبكم في�
 trigger ("هاي كيو", "hello robot") is the greeting row (so the welcome video plays). "كيوب" is not a trigger, nor "يا كابتن",
 "روبوتات", "the queue". A question about Q itself keeps its name ("مين كيو"), and the robot's name is also a keyword of the
 "Who is Q?" row ("انت روبوت", "are you a robot": the whole sentence is matched).
+
+**Where the spellings come from.** Since 6 Dec 2026 the call word is tested systematically instead of being patched after each
+live surprise: `tools/spoken_eval.py --cases tools/cases_712_calls.tsv --gate strict --voice voicetut:Hassan` speaks the 17
+scripted questions (as written, as the row's title, as its first two keywords) in six forms ("يا كيو، …", "كيو، …", "… يا كيو",
+"يا كيوب …", "روبوت، …" and bare) through the live recogniser, judges each transcript exactly as the `--wake strict` gate would
+(trigger word, scripted door, fragment rule) and lists every spelling the recogniser wrote for the call clip. Cohere's usual
+spellings are `يا كايو` / `كايو` (often with a hesitation in front, "آآآآ كايو"), `كيف؟` and a bare `كي` for "كيو،", `يكيوب آه` and
+`يوتيوب` for "يا كيوب"; all are triggers (`WAKE`, `ASR_FIXES`), the negatives above are not, and a short "كيو،" is dropped
+outright about one time in five, which is why the scripted door exists. `--transcripts run.json` replays an earlier run through
+today's brain and `WAKE` in seconds; `.agent_progress/trigger_pass.md` has the table of spellings, pass counts and the residue
+(the "Who is Q? · 712 Q01" row counts as scripted since 6 Dec: the door looks for "712 Q" anywhere in the title; and a listed
+phrase heard whole, three words or longer, opens it even with one content word, for "انت عندك كام سنة" of Q09).
 
 **The wake gate** (`--wake strict|lenient`, `--strict-wake` = `--wake strict`, `--no-wake` = answer everything):
 

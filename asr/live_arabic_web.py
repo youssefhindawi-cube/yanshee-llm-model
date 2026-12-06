@@ -827,6 +827,8 @@ SHORT_WORDS = {True: 2, False: 3}   # strict mode: fewer content words than this
 REPEAT_WORDS = 3          # a repeat is honoured only with the trigger word, a full match and at least this many content words
 SCRIPT_WORDS = 2          # strict mode: a scripted (712) question this long, matched whole, is answered even when the trigger word
 SCRIPT_SCORE = 0.8        # ... and matched at least this well (a mis-heard word in a long scripted question still passes)
+SCRIPT_PHRASE_WORDS = 3   # ... or is one of the row's listed phrases whole (score 1.0) and this many words long: "انت عندك كام سنه"
+                          # (712 Q09) has one content word, "كام" and "عندك" being function words, but is no fragment
 SCRIPT_PREFIX = "712 Q"   # was not heard ("EQ ايه هو المشروع المعماري الناجح" on 6 Dec 2026: Cohere wrote the call as "EQ")
 STOP_COOLDOWN_S = 0.05    # the stop phrase cuts the voice through panic_stop with (nearly) no cooldown, so the acknowledgement can be said
 
@@ -869,13 +871,17 @@ def score_of(brain, question, title):
 
 def scripted_question(brain, question):
     """Strict mode's second door: the sentence (trigger word or not) matches one of the show's scripted rows (title
-    SCRIPT_PREFIX) nearly whole (score >= SCRIPT_SCORE) and has at least SCRIPT_WORDS content words. The 17 questions are long and
+    SCRIPT_PREFIX) nearly whole (score >= SCRIPT_SCORE) and has at least SCRIPT_WORDS content words, or is a listed phrase of the
+    row whole and SCRIPT_PHRASE_WORDS words long (712 Q09: "انت عندك كام سنه"). The 17 questions are long and
     specific, and tests/test_brain_fragments.py keeps their heads and tails silent, so a mis-heard or missing "يا كيو"
     does not lose the question. Returns the title or None."""
     title, _ = brain["best_answer"](question, brain["rules"], brain["fallback"])
-    if not (title or "").startswith(SCRIPT_PREFIX):
+    if SCRIPT_PREFIX not in (title or ""):             # "in", not startswith: question 1 is the "Who is Q? · 712 Q01" row
         return None
-    if score_of(brain, question, title) < SCRIPT_SCORE or len(brain["content_words"](question)) < SCRIPT_WORDS:
+    score = score_of(brain, question, title)
+    if score < SCRIPT_SCORE:
+        return None
+    if len(brain["content_words"](question)) < SCRIPT_WORDS and not (score >= 1.0 and len(question.split()) >= SCRIPT_PHRASE_WORDS):
         return None
     return title
 

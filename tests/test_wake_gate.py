@@ -492,3 +492,16 @@ def test_scripted_door_stays_shut_for_hall_chatter_and_fragments():
                  u"شايف كيوب في نهاية 2027 هتكون فين", u"ايه اصعب حاجة اتعلمتها",
                  u"ما كنتش عايزك تتخرج في الجامعة"):      # Dr Ashraf's lead-in to Q07: the same answer a few seconds early,
         assert web.scripted_question(brain, text), text   # and the question itself then lands in the busy gate (no double)
+
+
+def test_scripted_door_opens_for_the_two_short_questions():
+    """6 Dec 2026 rehearsal: "وانت عندك كام سنة؟" (712 Q09; "كام" and "عندك" are function words, so one content word) was
+    logged "not for Q". A listed phrase heard whole, three words or longer, opens the door; two-word scraps do not.
+    Question 1 lives in the "Who is Q? · 712 Q01" row, whose title does not start with the prefix."""
+    brain = web.load_q_brain(os.path.join(ROOT, "Q_Brain_Brief_Yanshee_ar.md"))
+    for text in (u"وانت عندك كام سنة؟", u"انت عندك كام سنة", u"Q عندك كم سنة؟", u"عندك كم سنة", u"انت عمرك كام"):
+        assert (web.scripted_question(brain, text) or "").endswith(u"712 Q09 · عندك كام سنة"), text
+    for text in (u"عرفنا بنفسك", u"ممكن تعرفنا بنفسك"):
+        assert "712 Q01" in (web.scripted_question(brain, text) or ""), text
+    for text in (u"عمرك كام", u"كام سنة", u"سنة", u"مين انت", u"انت مين", u"عندك كام"):
+        assert web.scripted_question(brain, text) is None, text
