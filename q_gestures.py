@@ -100,6 +100,19 @@ CLAP_LOWERING = dict(CLAP_RAISED, RightShoulderRoll=60, LeftShoulderRoll=120)
 CLAP_RAISE_MS, CLAP_MS, CLAP_HALF_S, CLAPS_PER_BURST = 900, 300, 0.35, 6     # 6 claps in 4.2 s per burst
 CLAP_ARMS_HOME = dict((k, REST_POSE[k]) for k in CLAP_RAISED)
 CLAP_DOWN = ((CLAP_APART, 300), (CLAP_RAISED, 400), (CLAP_LOWERING, 500), (CLAP_ARMS_HOME, REST_MS))
+# "refuse" (712 Q06, "will you take Dr Ashraf's place?"): a firm "no": both arms forward at chest height, hands apart
+# (CLAP_APART: the same checked frame the clap starts from, palms toward the listener: "stay away"), while the head shakes
+# left-right REFUSE_SHAKES times, wide (NECK +-REFUSE_DEG) and quick; the arms hold a moment, then come down the clap's
+# safe way (CLAP_DOWN). About 4 s in all.
+REFUSE_ARMS = CLAP_APART
+REFUSE_DEG, REFUSE_SHAKES, REFUSE_MS, REFUSE_HOLD_S = 28, 3, 260, 0.8
+# "scared" (712 Q15, "what do you think of Dr Ashraf?"): Q does not want to answer. Slow, hesitant: the arms come up only
+# half way, guarding (CLAP_LOWERING: 30 deg forward, a frame of the clap's checked way down), the head turns slowly away
+# (SCARED_AWAY deg), trembles there (small quick swings), shakes a slow reluctant "no", comes back slowly, then the arms
+# go home. Nothing in it is quick but the tremble. About 7 s.
+SCARED_ARMS = CLAP_LOWERING
+SCARED_AWAY, SCARED_TREMBLE_DEG, SCARED_TREMBLES, SCARED_TREMBLE_MS = 30, 7, 6, 150
+SCARED_RAISE_MS, SCARED_TURN_MS, SCARED_NO_DEG, SCARED_NO_MS, SCARED_HOLD_S = 1200, 1000, 20, 700, 0.5
 
 # The robot's parametric built-ins that keep the feet planted (name -> directions it takes; YanAPI start_play_motion).
 # Not here, so refused: walk, turn around, crouch, bend.
@@ -114,7 +127,9 @@ LAYERS = {"H_Wave_R", "H_Wave_L", "H_Wave_B", "H_HWave_C", "H_HWave_L", "H_WaveR
           "Hd_Wacth_R", "Hd_SwivelH", "Hd_Reset_S"}
 # Servo plans of this layer (cell word -> plan); allowed cells too, but never sent as a motion name (_motion refuses them).
 PLANS = {"look": "look", "نظرة": "look", "talk": "talk", "head turns": "talk", "كلام": "talk",
-         "clap": "clap", "applaud": "clap", "تصفيق": "clap"}
+         "clap": "clap", "applaud": "clap", "تصفيق": "clap",
+         "refuse": "refuse", "shake head": "refuse", "stay away": "refuse", "رفض": "refuse", "هز الراس": "refuse",
+         "scared": "scared", "afraid": "scared", "hesitate": "scared", "خايف": "scared", "خوف": "scared", "تردد": "scared"}
 ALLOWED = {n.lower(): n for n in list(PARAMETRIC) + sorted(HTS) + sorted(LAYERS)}
 ALLOWED.update(PLANS)
 # Short words for the table (cell -> built-in name and direction); "look", "talk" and "none" are servo plans, see plan().
@@ -147,6 +162,16 @@ def talk_seconds(text):
 def clap_seconds(bursts=1):
     """How long the hands clap for `bursts` bursts (the raise before and the way down after are extra: ~0.9 + 1.9 s)."""
     return 2 * CLAP_HALF_S * CLAPS_PER_BURST * max(1, bursts)
+
+
+def refuse_seconds():
+    """How long the refuse gesture holds the arms up (the raise before and the way down after are extra: ~0.9 + 1.9 s)."""
+    return 2 * REFUSE_SHAKES * REFUSE_MS / 1000.0 + REFUSE_HOLD_S
+
+
+def scared_seconds():
+    """How long the scared gesture takes from the first move to the arms home."""
+    return (SCARED_RAISE_MS + SCARED_TURN_MS + SCARED_TREMBLES * SCARED_TREMBLE_MS + 2 * SCARED_NO_MS + SCARED_TURN_MS + REST_MS) / 1000.0 + 2 * SCARED_HOLD_S
 
 
 def parse_cell(cell):
@@ -196,7 +221,7 @@ def plan(title, text, cell="", marker=None):
         if chosen.get("refused"):
             return None, [], "gesture marker [[gesture:%s]] refused: not an upper-body motion; ignored" % chosen["refused"]
         label, steps, note = _steps(chosen, text, kind, "", ", marker")
-        if chosen.get("motion") or chosen.get("plan") == "clap":
+        if chosen.get("motion") or chosen.get("plan") in ("clap", "refuse", "scared"):
             _, after, _ = plan(title, text, cell)
             if after and after[0][0] in ("talk", "look"):
                 steps, note = steps + after, note + ", then the row's %s" % ("head turns" if after[0][0] == "talk" else "look")
@@ -227,6 +252,12 @@ def _steps(chosen, text, kind, why, tag=""):
     if chosen.get("plan") == "talk":
         secs = talk_seconds(text)
         return "talk", [("talk", secs)], "gesture: head turns + hands for ~%.0f s (%s%s)%s" % (secs, kind, tag, why)
+    if chosen.get("plan") == "scared":
+        return "scared", [("scared", 1)], "gesture: scared, arms half up, head slowly away, trembling, a slow no, for ~%.0f s (%s%s)%s" % (
+            scared_seconds(), kind, tag, why)
+    if chosen.get("plan") == "refuse":
+        return "refuse", [("refuse", 1)], "gesture: refuse, head shakes %d times with the arms forward for ~%.0f s (%s%s)%s" % (
+            REFUSE_SHAKES, refuse_seconds(), kind, tag, why)
     if chosen.get("plan") == "clap":
         n = max(1, min(5, int(chosen.get("repeat", 1))))
         label = "clap" + (" x%d" % n if n > 1 else "")
@@ -366,6 +397,10 @@ class Gestures(object):
                     self._talk(step[1], cancel)
                 elif step[0] == "clap":
                     self._clap(step[1], cancel)
+                elif step[0] == "refuse":
+                    self._refuse(cancel)
+                elif step[0] == "scared":
+                    self._scared(cancel)
         except Exception as e:                                # pragma: no cover - belt and braces
             self._warn("run", "    gesture %s failed: %s" % (label, e))
         finally:
@@ -429,6 +464,53 @@ class Gestures(object):
             self._angles(pose, ms)
             time.sleep(ms / 1000.0)
             last = pose
+
+    def _refuse(self, cancel):
+        """The "no": arms forward (REFUSE_ARMS, the clap's apart frame) and the head shaking left-right REFUSE_SHAKES times,
+        REFUSE_DEG either side of centre, one servo command per swing; the arms hold REFUSE_HOLD_S, the head returns to
+        centre, then the arms come down the clap's safe way (CLAP_DOWN, not cancellable). A cancel is seen at every swing."""
+        if self._angles(dict(REFUSE_ARMS, **{NECK: CENTRE}), CLAP_RAISE_MS) is None:
+            return
+        last = REFUSE_ARMS
+        if not cancel.wait(CLAP_RAISE_MS / 1000.0):
+            for i in range(2 * REFUSE_SHAKES):
+                angle = CENTRE + (REFUSE_DEG if i % 2 == 0 else -REFUSE_DEG)
+                self._angles({NECK: max(NECK_MIN, min(NECK_MAX, angle))}, REFUSE_MS)
+                if cancel.wait(REFUSE_MS / 1000.0):
+                    break
+            else:
+                self._angles({NECK: CENTRE}, REFUSE_MS)
+                cancel.wait(REFUSE_HOLD_S)
+        for pose, ms in CLAP_DOWN:
+            if pose is last:
+                continue
+            self._angles(pose, ms)
+            time.sleep(ms / 1000.0)
+            last = pose
+
+    def _scared(self, cancel):
+        """The hesitant "I would rather not": arms half up (SCARED_ARMS) slowly, head slowly away, a tremble there, a slow
+        "no", head slowly back, arms home. A cancel is seen between moves; the arms always come home (not cancellable)."""
+        if self._angles(dict(SCARED_ARMS, **{NECK: CENTRE}), SCARED_RAISE_MS) is None:
+            return
+        away = max(NECK_MIN, min(NECK_MAX, CENTRE - SCARED_AWAY))
+        if not cancel.wait(SCARED_RAISE_MS / 1000.0):
+            self._angles({NECK: away}, SCARED_TURN_MS)
+            if not cancel.wait(SCARED_TURN_MS / 1000.0 + SCARED_HOLD_S):
+                for i in range(SCARED_TREMBLES):                       # trembling: small quick swings around "away"
+                    self._angles({NECK: away + (SCARED_TREMBLE_DEG if i % 2 == 0 else -SCARED_TREMBLE_DEG)}, SCARED_TREMBLE_MS)
+                    if cancel.wait(SCARED_TREMBLE_MS / 1000.0):
+                        break
+                else:
+                    for angle in (CENTRE + SCARED_NO_DEG, CENTRE - SCARED_NO_DEG):   # a slow, reluctant no
+                        self._angles({NECK: angle}, SCARED_NO_MS)
+                        if cancel.wait(SCARED_NO_MS / 1000.0):
+                            break
+                    else:
+                        self._angles({NECK: CENTRE}, SCARED_TURN_MS)
+                        cancel.wait(SCARED_TURN_MS / 1000.0 + SCARED_HOLD_S)
+        self._angles(dict(CLAP_ARMS_HOME, **{NECK: CENTRE}), REST_MS)
+        time.sleep(REST_MS / 1000.0)
 
     def _settle(self, label):
         """The end of every gesture: the arms down to the standing rest pose and the head to centre, in one smooth servo

@@ -508,3 +508,39 @@ def test_off_is_a_no_op():
     assert gest.act(GREETING, "hi") is None and gest.stop() is None and not gest.enabled
     gest = Gestures().start("127.0.0.1:1", enabled=False)
     assert gest.act(GREETING, "hi") is None and not gest.enabled
+
+
+def test_refuse_plan_shakes_the_head_with_the_arms_forward():
+    """712 Q06 ("will you take Dr Ashraf's place?"): [[gesture:refuse]] = a firm no, arms forward (the clap's checked
+    "apart" frame), head shaking wide and quick; neck stays inside its limits; the marker is in the Arabic brain."""
+    import io
+    for cell in ("refuse", "shake head", "stay away", u"رفض"):
+        assert q_gestures.parse_cell(cell) == {"plan": "refuse"}, cell
+    label, steps, note = q_gestures.plan("712 Q06 · تاخد مكان د. أشرف", u"لكن بعد ما درست", "", "refuse")
+    assert label == "refuse" and steps[0] == ("refuse", 1) and "head shakes" in note   # the row's own plan follows for the rest
+    assert q_gestures.REFUSE_ARMS is q_gestures.CLAP_APART
+    assert q_gestures.NECK_MIN <= q_gestures.CENTRE - q_gestures.REFUSE_DEG and q_gestures.CENTRE + q_gestures.REFUSE_DEG <= q_gestures.NECK_MAX
+    assert 2.0 <= q_gestures.refuse_seconds() <= 4.0   # plus ~0.9 s raise and ~1.9 s down
+    assert q_gestures.parse_cell("no") == {"none": True}          # "no"/"لا" still mean "no gesture"
+    brain = io.open(os.path.join(ROOT, "Q_Brain_Brief_Yanshee_ar.md"), encoding="utf-8").read()
+    row = [l for l in brain.splitlines() if "712 Q06" in l][0]
+    assert "[[gesture:refuse]]" in row
+
+
+def test_scared_plan_is_slow_and_stays_within_limits():
+    """712 Q15 ("what do you think of Dr Ashraf?"): [[gesture:scared]] = hesitant, arms half up (a frame of the clap's
+    checked way down), the head slowly away and trembling, a slow no; every neck angle inside the limits; about 7 s."""
+    import io
+    for cell in ("scared", "afraid", "hesitate", u"خايف"):
+        assert q_gestures.parse_cell(cell) == {"plan": "scared"}, cell
+    label, steps, note = q_gestures.plan("712 Q15 · رأيك في د. أشرف", u"عندي تحليل", "", "scared")
+    assert label == "scared" and steps[0] == ("scared", 1) and "slowly" in note
+    assert q_gestures.SCARED_ARMS is q_gestures.CLAP_LOWERING
+    c, a, t, n = q_gestures.CENTRE, q_gestures.SCARED_AWAY, q_gestures.SCARED_TREMBLE_DEG, q_gestures.SCARED_NO_DEG
+    for angle in (c - a - t, c - a + t, c + n, c - n):
+        assert q_gestures.NECK_MIN <= angle <= q_gestures.NECK_MAX, angle
+    assert q_gestures.SCARED_RAISE_MS >= 1000 and q_gestures.SCARED_TURN_MS >= 900 and q_gestures.SCARED_NO_MS >= 600   # slow
+    assert 5.0 <= q_gestures.scared_seconds() <= 9.0
+    brain = io.open(os.path.join(ROOT, "Q_Brain_Brief_Yanshee_ar.md"), encoding="utf-8").read()
+    row = [l for l in brain.splitlines() if "712 Q15" in l][0]
+    assert "[[gesture:scared]]" in row and "[[gesture:raise right]]" not in row

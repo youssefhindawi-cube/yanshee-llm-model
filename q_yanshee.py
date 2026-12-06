@@ -21,7 +21,9 @@ tv_media/ (e.g. welcome.mp4, or "welcome.mp4 loop"), or "stop". When that row an
 over DLNA while Q speaks. See q_tv.py.
 
 Markers inside an answer: a cell may hold slide markers [[slide:alex/alex_p01.mp4]] (a file under tv_media/), pauses ⏸
-(⏸⏸ = a longer one) and gesture markers [[gesture:wave both]] (any cell q_gestures.parse_cell accepts). Q speaks the text
+(⏸⏸ = a longer one), gesture markers [[gesture:wave both]] (any cell q_gestures.parse_cell accepts), sound markers
+[[sound:applause]] (sounds/applause.wav, played in the voice's stream by live_arabic_web.present()) and emotion markers
+[[emotion:excited]] (an ElevenLabs audio tag for the words after it on Eleven v3/v4, silent on other voices). Q speaks the text
 segment by segment: a slide is cast and a gesture started when the voice reaches its marker, every ⏸ is a short silence
 (see split_segments() below and the README section "Presentations, pauses and gestures in an answer"). Saying "كفاية" /
 "خلاص" / "stop" while such an answer runs ends it (live_arabic_web.py).
@@ -55,6 +57,20 @@ NO_STRIP = {"الفين"}   # "الفين" is 2000 in speech ("سنة الفين
 AR_PUNCT = re.compile(u"[\u060c\u060d\u061b\u061e\u061f\u066a-\u066d\u06d4\u06dd\u06de\u06e9\ufd3e\ufd3f]")
 # Brand names the recognisers sometimes write in Latin letters: one token each, both spellings match the same keyword.
 LATIN_NAMES = {"q": u"كيو", "cube": u"كيوب"}
+# Letters the recogniser sometimes writes from the Persian/Urdu blocks (it heard "يا گيو" for "يا كيو"), folded to their
+# Arabic twins before anything else looks at the text; also a few whole-word mishearings of stage words (ASR_FIXES).
+FOREIGN_LETTERS = {u"گ": u"ك", u"ک": u"ك", u"ڪ": u"ك", u"ی": u"ي", u"ې": u"ي", u"ۀ": u"ه", u"ە": u"ه", u"ھ": u"ه", u"پ": u"ب",
+                   u"چ": u"ج", u"ڤ": u"ف", u"ڨ": u"ق", u"ژ": u"ز", u"ٹ": u"ت", u"ڈ": u"د", u"ں": u"ن", u"ۓ": u"ي", u"ے": u"ي"}
+ASR_FIXES = {u"ميم": u"مين", u"يكيوب": u"كيوب",   # "ميم كيو" was heard for "مين كيو"; "يكيوب" for "يا كيو" and for "كيوب" (6 Dec 2026)
+             u"كايو": u"كيو"}                      # Cohere's usual spelling of the name after "يا" (tools/cases_712_calls.tsv, 6 Dec 2026)
+
+
+def fix_letters(text):
+    """Fold foreign-block letters to Arabic (گيو -> كيو) so the trigger-word patterns and norm() see the same word."""
+    for a, b in FOREIGN_LETTERS.items():
+        if a in text:
+            text = text.replace(a, b)
+    return text.replace(u"\u0640", "")       # tatweel: "الـ Q" (6 Dec 2026) -> "ال Q"
 # Egyptian number words -> digits, so a keyword may carry the digits ("2027", "24") whatever the recogniser wrote
 # ("الفين وسبعة وعشرين", "اربعه وعشرين"). After the hamza/ة normalisation above, so "ألفين", "سبعة" are already "الفين", "سبعه".
 # "واحد" and "اتنين" alone stay words (one/someone, Monday); inside a compound or after "الفين" they count.
@@ -119,7 +135,13 @@ def number_words(words):
             continue
         out.append(w)
         i += 1
-    return out
+    merged, k = [], 0                      # "عشرين سبعه وعشرين" = twenty twenty-seven -> 2027 (heard 6 Dec 2026 for 2027)
+    while k < len(out):
+        if out[k] == "20" and k + 1 < len(out) and re.match(r"^[1-9][0-9]$", out[k + 1]):
+            merged.append("20" + out[k + 1]); k += 2
+        else:
+            merged.append(out[k]); k += 1
+    return merged
 
 
 def norm(text):
@@ -127,7 +149,7 @@ def norm(text):
     an English plural 's', and for Arabic: remove diacritics and tatweel, unify hamza/alef forms, ة->ه, ى->ي,
     Eastern->Western digits, spelt-out numbers -> digits (number_words()), a Latin "q"/"cube" -> كيو/كيوب, and strip a
     leading و/ف and the article ال from longer words ("والمكتب" -> "مكتب")."""
-    text = text.lower()
+    text = fix_letters(text.lower())
     text = re.sub(r"[\u064b-\u0652\u0640]", "", text)
     text = AR_PUNCT.sub(" ", text)
     text = re.sub("[أإآ]", "ا", text).replace("ة", "ه").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي").replace("ء", "")
@@ -139,6 +161,7 @@ def norm(text):
         if not AR.match(w) and len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
             w = w[:-1]
         w = LATIN_NAMES.get(w, w)
+        w = ASR_FIXES.get(w, w)
         if AR.match(w):
             if len(w) > 5 and w.startswith("هات"):      # Cohere writes the future prefix هـ as "هات": هاتاخد -> هتاخد
                 w = "هت" + w[3:]
@@ -749,14 +772,21 @@ ROBOT = re.compile(r"\b(?:%s)?robots?\b"
                    r"|(?<!%s)(?:(?:يا|هاي|اهلا|أهلا|ya)\s*)?[وف]?(?:ال)?روبوت(?!%s)" % (GREETINGS_EN, AR_LETTER, AR_LETTER), re.I)
 WAKE = re.compile(r"\b%s(?:q|queue|cue|kew)\b"
                   r"|(?<!%s)(?:يا|ya)\s*q\b"
-                  r"|\bq\b"
+                  r"|\b(?:[a-z]{0,2}q[aeiou]?|kyu|kiu|kyo|kio|qiu|ikyu)\b"
+                  r"|\b(?:ya|hey|hay|hi|hello)[ ,]*cube\b"
+                  r"|\byoutube\b|(?<!%s)يوتيوب(?!%s)"
+                  r"|^\s*(?:u|yo|you|yu|kyou|q)[ ,.!?-]"
+                  r"|^\s*(?:يو|ايو|ياو|اكيو|اكي|يكو|كو)[ ,،؟]"
+                  r"|(?<!%s)يكيوب?(?!%s)"
+                  r"|(?<!%s)كايو(?!%s)"
+                  r"|^\s*(?:كيف[ ]?[,،؟?!.]|كي[ ,،])"
                   r"|%s"
                   r"|(?<!%s)(?:يا|هاي|اهلا|أهلا|ya)\s*[كقت]ا?(?:\s*[يىو]){0,4}\s*ب?(?!%s)"
                   r"|(?<!%s)(?:يا|هاي|اهلا|أهلا|ya)\s*[كقت]ه(?!%s)"
                   r"|(?<!%s)هي\s*ك(?:\s*[يىو]){1,4}(?!%s)"
-                  r"|(?<!%s)كيو(?!%s)" % ((GREETINGS_EN, AR_LETTER, ROBOT.pattern) + (AR_LETTER,) * 8), re.I)
+                  r"|(?<!%s)كيو(?!%s)" % ((GREETINGS_EN, AR_LETTER, AR_LETTER, AR_LETTER, AR_LETTER, AR_LETTER, AR_LETTER, AR_LETTER, ROBOT.pattern) + (AR_LETTER,) * 8), re.I)
 WAKE_REPLY = {"ar": "أيوه، اتفضل.", "en": "Yes?"}
-VOCATIVES = (u"يا", "ya")          # left over next to a cut-out trigger ("كيو يا", "يا q"): not part of the question
+VOCATIVES = (u"يا", "ya", u"ال", u"الـ")          # left over next to a cut-out trigger ("كيو يا", "يا q"): not part of the question
 
 
 GREETING_WAKE = re.compile(r"^\s*(hi|hello|هاي|هي|اهلا|أهلا)", re.I)
@@ -767,13 +797,24 @@ SPEECH_DROP = re.compile(u"[*_`#\u00ab\u00bb\"()\\[\\]<>|~^\u00b7\u2022]+")
 SPEECH_STOP = re.compile(u"[!?\u061f\u00a1]+")
 
 
-def for_speech(text):
+AUDIO_TAG = re.compile(r"\[[a-z][a-z ]{1,30}\]")      # an ElevenLabs audio tag in the text to say: [excited], [laughs], [whispers]
+
+
+def for_speech(text, expressive=False):
     """The text as the voice should say it: question and exclamation marks (Latin and Arabic) become full stops,
     markdown and bracket characters go, repeated punctuation and spaces collapse. The voices (VoiceTut, Munsit, the
-    robot's TTS) turned '!' and '?' into odd noises; the written reply on the page keeps its punctuation."""
-    t = SPEECH_STOP.sub(".", text)
-    t = SPEECH_DROP.sub(" ", t)
-    t = re.sub(u"\\.(\\s*\\.)+", ".", t)
+    robot's TTS) turned '!' and '?' into odd noises; the written reply on the page keeps its punctuation.
+    expressive=True (ElevenLabs v3/v4): '!' and '?' stay, they carry the delivery, and audio tags ([excited], from
+    [[emotion:excited]] markers, emotion_tags()) are kept whole."""
+    if expressive:
+        keep = []
+        t = AUDIO_TAG.sub(lambda m: (keep.append(m.group(0)), u"\u0007%d\u0007" % (len(keep) - 1))[1], text)
+        t = SPEECH_DROP.sub(" ", t)
+        t = re.sub(u"\u0007(\d+)\u0007", lambda m: keep[int(m.group(1))], t)
+    else:
+        t = SPEECH_STOP.sub(".", text)
+        t = SPEECH_DROP.sub(" ", t)
+    t = re.sub(u"\\.(\\s*\\.)+", "..." if expressive else ".", t)   # v4 reads "..." as a pause; the other voices stumble on it
     t = re.sub(u"[ \\t]+", " ", t)
     t = re.sub(u" +([.,\u060c])", u"\\1", t)
     return t.strip()
@@ -790,6 +831,14 @@ def for_speech(text):
 SLIDE = re.compile(r"\[\[\s*slide\s*:\s*([^\]]+?)\s*\]\]", re.I)
 GESTURE = re.compile(r"\[\[\s*gesture\s*:\s*([^\]]+?)\s*\]\]", re.I)
 MARKER = re.compile(r"\[\[\s*(slide|gesture)\s*:\s*([^\]]+?)\s*\]\]", re.I)
+SOUND = re.compile(r"\[\[\s*sound\s*:\s*([^\]]+?)\s*\]\]", re.I)   # [[sound:applause]]: sounds/applause.wav played in the voice
+EMOTION = re.compile(r"\[\[\s*(?:emotion|tone)\s*:\s*([^\]]+?)\s*\]\]", re.I)   # [[emotion:excited]]: how the next words are said
+
+
+def emotion_tags(text, keep):
+    """[[emotion:NAME]] markers -> ElevenLabs audio tags "[NAME]" (keep=True: an expressive engine, Eleven v3/v4) or
+    nothing (any other voice: the marker is silent). The page and the logs never see them (strip_markers)."""
+    return EMOTION.sub((lambda m: "[%s]" % m.group(1).strip().lower()) if keep else " ", text or "")
 PAUSE = u"⏸"
 PAUSE_RE = re.compile(u"⏸\ufe0f?")        # ⏸, with or without the emoji variation selector
 PAUSE_TAIL = re.compile(u"(?:\\s*⏸\ufe0f?)+\\s*$")   # pauses at the end of a segment's text
@@ -809,7 +858,7 @@ def has_markers(answer):
     """True when the answer holds anything that is not plain text to say in one go: a slide or gesture marker, or a ⏸.
     Such an answer is spoken segment by segment (present_local() / live_arabic_web.present()); a plain one as before."""
     answer = answer or ""
-    return bool(MARKER.search(answer) or PAUSE_RE.search(answer))
+    return bool(MARKER.search(answer) or SOUND.search(answer) or EMOTION.search(answer) or PAUSE_RE.search(answer))
 
 
 def split_segments(answer):
@@ -870,6 +919,23 @@ def pause_pieces(text):
     return out
 
 
+def sound_pieces(piece):
+    """One piece of a segment's text -> [("say", text) | ("sound", name), ...] in order: the text to voice and the sound
+    clips ([[sound:NAME]] markers, kept in the text by split_segments(); NAME is sounds/NAME.wav) to play between the
+    words, in the voice's own stream (live_arabic_web.present(): through the same speaker, with the busy gate)."""
+    out, pos = [], 0
+    for m in SOUND.finditer(piece or ""):
+        text = piece[pos:m.start()].strip()
+        if text:
+            out.append(("say", text))
+        out.append(("sound", m.group(1).strip()))
+        pos = m.end()
+    tail = (piece or "")[pos:].strip()
+    if tail:
+        out.append(("say", tail))
+    return out
+
+
 def split_pauses(text):
     """Segment text -> the pieces spoken one after another, without the pause counts (see pause_pieces())."""
     return [p for _, p in pause_pieces(text)]
@@ -879,7 +945,7 @@ def strip_markers(answer):
     """The plain text for the page and the logs: slide and gesture markers removed, each run of ⏸ a comma (Arabic ، after
     Arabic text) unless the text before it already ends in punctuation, spaces collapsed. for_speech() then reads it
     naturally."""
-    pieces = [p.strip() for p in PAUSE_RE.split(MARKER.sub(" ", answer or ""))]
+    pieces = [p.strip() for p in PAUSE_RE.split(EMOTION.sub(" ", SOUND.sub(" ", MARKER.sub(" ", answer or ""))))]
     out = []
     for i, p in enumerate(pieces):
         if not p:
@@ -934,7 +1000,11 @@ def present_local(answer, yan, tv=None, pause=PAUSE_S, gap=SLIDE_GAP_S, gestures
         for pauses, part in pause_pieces(text):
             if pauses and not silent:
                 time.sleep(pause * pauses)
-            speak(part, yan, echo=False)
+            for kind, piece in sound_pieces(part):
+                if kind == "sound":
+                    print("[sound: %s]" % piece)                      # the local loop has no player for it: noted only
+                else:
+                    speak(piece, yan, echo=False)
     if gestures is not None:
         gestures.stop()
 
@@ -951,13 +1021,14 @@ def addressed_enough(addressed, question, rules, fallback):
 
 def has_trigger(text):
     """Does the sentence contain a trigger word (WAKE: "يا كيو", "كيو", "q", "روبوت", "robot", ...), anywhere in it?"""
-    return WAKE.search(text) is not None
+    return WAKE.search(fix_letters(text)) is not None
 
 
 def content_words(text, drop_wake=True):
     """The content words of a sentence: not question words (QWORDS), not function words (STOP, by stem) and, unless
     drop_wake is False, not the trigger word either. "يا كيو في شهر ابريل" -> ["شهر", "ابريل"]; "يا كيو مكتبكم فين" ->
     ["مكتبكم"]. The live pipeline's fragment rule and repeat guard count them (live_arabic_web.on_sentence)."""
+    text = fix_letters(text)
     if drop_wake:
         text = WAKE.sub(" ", text)
     return [w for w in norm(text).split() if w not in STOP and w not in QWORDS and stem(w) not in STOP_STEMS]
@@ -970,6 +1041,7 @@ def wake_split(text):
     "كيو مين", "يا كيو ايه") the whole sentence is kept: Q itself is what is asked about ("Who is Q?" row). The same
     for the robot's generic name ("انت روبوت", "are you a robot": the "Who is Q?" row has those keywords, so the whole
     sentence is matched). A vocative left next to the trigger ("كيو يا", "يا q") is not part of the question."""
+    text = fix_letters(text)
     m = WAKE.search(text)
     if not m:
         return False, text

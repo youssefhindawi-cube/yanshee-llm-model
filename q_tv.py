@@ -1456,11 +1456,28 @@ def main():
         labels = {}
         for rec in load_names().values():
             labels[(rec.get("mac") or "").lower()] = rec.get("label", "")
-        print("%d renderer(s) in %.1f s:" % (len(devs), time.time() - t))
+        # Also ask Samsung's remote API (port 8001). This finds TVs that have no live DLNA
+        # renderer right now (in standby, so port 9197 is closed) and is a second, independent
+        # chance to see a TV whose renderer probe was dropped in the port-sweep burst.
+        live_ips = set(d["ip"] for d in devs)
+        hosts = []
+        for _n, own, net in lan_interfaces():
+            hosts += sweep_hosts(own, net)
+        extra = [e for e in standby_tvs(hosts) if e[0] not in live_ips]
+        print("%d renderer(s)%s in %.1f s:" % (
+            len(devs), (" + %d more Samsung TV(s)" % len(extra)) if extra else "", time.time() - t))
         for d in devs:
             label = labels.get(tv_mac(d["ip"]), "")
             print("  %-22s %-15s %s %s%s" % (d["name"], d["ip"], d["maker"], d["model"],
                                              ('   label: "%s"' % label) if label else ""))
+        for ip, name, power, mac in extra:
+            label = labels.get(mac, "") or labels.get(tv_mac(ip), "")
+            state = "standby" if str(power).lower() != "on" else "on, no DLNA"
+            print("  %-22s %-15s Samsung TV (%s)%s" % (name, ip, state,
+                                                       ('   label: "%s"' % label) if label else ""))
+        standbys = [e for e in extra if str(e[2]).lower() != "on"]
+        if standbys:
+            print("  (%d TV(s) in standby — cast to one by name or IP and it is woken automatically)" % len(standbys))
         return
     act = parse_action(a.action)
     last = load_last() or {}

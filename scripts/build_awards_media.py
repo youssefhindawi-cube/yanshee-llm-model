@@ -21,7 +21,7 @@ This script turns the recipients spreadsheet and the photo folder into tv_media/
 Idempotent: outputs whose inputs (data, photo, sounds, this script) have not changed are skipped; --force rebuilds.
 
 Call order: by prize tier (TIERS: certificates, medals, trophies, big trophies, then the two awards announced on stage),
-inside a tier award by award (AWARDS order), inside an award CDS, CTS, OPET, Management, then sheet order.
+inside a tier award by award (AWARDS order), inside an award CDS, CTS, OPET, Management, Finance, then sheet order.
 
 awards.json (version 2; q_awards.py and the tests code against it):
     {"version": 2,
@@ -34,7 +34,7 @@ awards.json (version 2; q_awards.py and the tests code against it):
                      "name_en": "Mariam Mohamed Mohamed", "name_ar": "مريم محمد محمد",
                      "prize_en": "Certificate", "prize_ar": "شهادة تقدير",
                      "note_en": "", "note_ar": "", "photo": "awards/photos/01.jpg",
-                     "clip": "awards/01_mariam_mohamed_mohamed.mp4", "tbd": false}, ...]}   # 52, call order
+                     "clip": "awards/01_mariam_mohamed_mohamed.mp4", "tbd": false}, ...]}   # 54, call order
 """
 import argparse
 import hashlib
@@ -99,8 +99,9 @@ AWARDS = [
 ]
 AWARD_IDS = [a[0] for a in AWARDS]
 AWARD_BY_EN = {a[1].lower(): a[0] for a in AWARDS}
-STUDIO_ORDER = ["CDS", "CTS", "OPET", "Management", "All departments"]
-STUDIO_AR = {"CDS": "CDS", "CTS": "CTS", "OPET": "OPET", "Management": "الإدارة", "All departments": "كل الأقسام"}
+STUDIO_ORDER = ["CDS", "CTS", "OPET", "Management", "Finance", "All departments"]
+STUDIO_AR = {"CDS": "CDS", "CTS": "CTS", "OPET": "OPET", "Management": "الإدارة", "Finance": "المالية", "All departments": "كل الأقسام"}
+STUDIO_CANON = {s.lower(): s for s in STUDIO_ORDER}   # the sheet writes "finance" in lower case
 
 PRIZE_AR = {
     "Trophy + Certificate": "درع وشهادة",
@@ -132,6 +133,7 @@ DEPARTMENTS = {
     "CTS": ("CUBE TECHNICAL STUDIOS", "CTS", (22, 118, 86)),
     "OPET": ("OPET STUDIOS", "OPET", (118, 52, 140)),
     "Management": ("CUBE MANAGEMENT", "MANAGEMENT", (150, 104, 26)),
+    "Finance": ("CUBE FINANCE", "FINANCE", (128, 44, 64)),
     "All departments": ("ALL DEPARTMENTS", "CUBE", (104, 92, 92)),
 }
 
@@ -294,8 +296,8 @@ def find_photo(name, photos_dir):
 
 
 def build_recipients(rows, tsv_table=None, photos_dir=None):
-    """The 52 calls in ceremony order: by prize tier (TIERS order: certificates, medals, trophies, big trophies, the two
-    announced on stage), inside a tier award by award (AWARDS order), inside an award CDS, CTS, OPET, Management,
+    """The 54 calls in ceremony order: by prize tier (TIERS order: certificates, medals, trophies, big trophies, the two
+    announced on stage), inside a tier award by award (AWARDS order), inside an award CDS, CTS, OPET, Management, Finance,
     All departments, then sheet order. The TSV table wins over NAMES_AR / NOTES_AR."""
     tsv_table = tsv_table or {}
     items = []
@@ -305,7 +307,7 @@ def build_recipients(rows, tsv_table=None, photos_dir=None):
         award = AWARD_BY_EN.get(award_en.lower())
         if award is None:
             raise SystemExit("unknown award %r in the sheet (row %d)" % (award_en, i + 2))
-        studio = clean(d.get("Studio / Group"))
+        studio = STUDIO_CANON.get(clean(d.get("Studio / Group")).lower(), clean(d.get("Studio / Group")))
         if studio not in STUDIO_ORDER:
             raise SystemExit("unknown studio %r in the sheet (row %d)" % (studio, i + 2))
         prize_en = clean(d.get("Prize"))

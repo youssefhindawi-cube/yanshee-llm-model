@@ -132,3 +132,22 @@ def test_cut_silences_at_once_even_while_another_cut_restarts(monkeypatch):
     t1.join(10)
     t2.join(10)
     assert logs == [] and r.play_proc is procs[-1] and r.play_proc.poll() is None
+
+
+def test_bluetooth_output_device_reaches_the_player_and_adds_lag():
+    assert ra.player_cmd() == ra.PLAYER_CMD and ra.player_cmd("default") == ra.PLAYER_CMD
+    assert ra.player_cmd("anker") == ra.PLAYER_CMD + " anker"
+    own = ra.RobotAudio("127.0.0.1", sink=lambda item: None)
+    bt = ra.RobotAudio("127.0.0.1", sink=lambda item: None, out="anker")
+    assert own.out == "default" and bt.out == "anker"
+    assert abs((bt.lag - own.lag) - ra.BT_EXTRA_LAG_S) < 1e-9
+    assert 'dev = sys.argv[3] if len(sys.argv) > 3 else "default"' in ra.PLAYER and '"-D", dev' in ra.PLAYER
+
+
+def test_microphone_device_reaches_arecord_and_the_cleanup_patterns():
+    assert ra.mic_cmd() == ra.MIC_CMD and "-D default " in ra.MIC_CMD
+    assert "-D plughw:PowerConf " in ra.mic_cmd("plughw:PowerConf")
+    assert ra.mic_cmd("plughw:PowerConf") in ra.mic_cleanup_cmd("plughw:PowerConf")
+    assert ra.mic_cmd("plughw:PowerConf") in ra.cleanup_cmd("plughw:PowerConf") and "[q]_player.py" in ra.cleanup_cmd("plughw:PowerConf")
+    r = ra.RobotAudio("127.0.0.1", sink=lambda item: None, mic="plughw:PowerConf")
+    assert r.mic == "plughw:PowerConf" and "plughw:PowerConf" in r._cleanup_cmd()

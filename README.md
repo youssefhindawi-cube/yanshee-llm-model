@@ -15,7 +15,7 @@ built around it. Private: `Q_Brain_Brief_Yanshee.md` / `.pdf` contain an interna
 | `asr/tts_backends.py` | The voices behind one interface: `voicetut[:Speaker]` (VoiceTut-TTS, local Egyptian, 19 speakers: 12 male, 7 female), `munsit[:Voice]` (Munsit Faseeh cloud TTS, Fusha/Gulf voices only), `piper[:voice]` (offline baseline). `python3 asr/tts_backends.py voicetut:Hassan "النص" out.wav` makes a file. |
 | `asr/robot_audio.py` | The Yanshee's microphone and speakers over the network for the live pipeline (`live_arabic_web.py --robot IP`): ssh to the robot, `arecord` streams its mic to the PC, a small player on the Pi sounds Q's replies, mic gated while Q talks. Also `--record`, `--play`, `--latency`, `--volume` on their own. |
 | `asr/panic_key.py` | The panic key for the show: Esc (or `--panic-key ctrl+alt+q`, ...) pressed anywhere on the laptop stops Q at once (pynput global listener); the key spec, the listener, the voice wrapper that ends a reply being synthesised, the 2 s cooldown check. What a panic does is `live_arabic_web.panic_stop()`. See [Panic key](#panic-key). |
-| `q_awards.py` | The awards ceremony of the 712 forum: Q calls the 52 recipients one by one while the TV shows each one's clip (`tv_media/awards/awards.json`). The state machine (off → armed → running → done), the trigger / next / previous vocabulary and the composed line per recipient; hooked into `live_arabic_web.py` (flags `--awards`, → / ← keys, the page's Awards box, `POST /awards`). See [Awards ceremony](#awards-ceremony). |
+| `q_awards.py` | The awards ceremony of the 712 forum: Q calls the 54 recipients one by one while the TV shows each one's clip (`tv_media/awards/awards.json`). The state machine (off → armed → running → done), the trigger / next / previous vocabulary and the composed line per recipient; hooked into `live_arabic_web.py` (flags `--awards`, → / ← keys, the page's Awards box, `POST /awards`). See [Awards ceremony](#awards-ceremony). |
 | `asr/voicetut_worker.py` | VoiceTut runs in its own virtual environment (it needs transformers 5); this worker is started by `tts_backends.py` and streams sentences back over a pipe. |
 | `scripts/setup_voicetut.sh` | Creates `~/.venvs/voicetut` (OmniVoice + voicetut-tts, sharing the laptop's CUDA PyTorch) and fetches the 2.5 GB model. |
 | `asr/tts_samples/` | The same Q greeting spoken by every voice tested (listen before choosing). |
@@ -69,7 +69,7 @@ python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.m
 python3 q_yanshee.py --md Q_Brain_Brief_Yanshee_ar.md --text --voice voicetut:Hassan   # keyboard in, Egyptian voice out through the speakers
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan --robot 192.168.89.99   # the robot's own mic and speakers (volume slider on the page); this PC runs the models
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak munsit:Fares --robot 192.168.89.49 --wake strict       # the show as of 5 Dec 2026: robot mic/speakers, Munsit voice, TV and gestures on, trigger words only
-python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak elevenlabs:George --robot 192.168.89.49 --wake strict   # ElevenLabs v3 (cloud; elevenlabs:Haytham@eleven_turbo_v2_5 once the plan allows library voices)
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak elevenlabs:Haytham --robot 192.168.89.49 --wake strict --panic-key esc --robot-out anker --tv "meeting room"   # ElevenLabs Eleven v4 (cloud, expressive, Egyptian narrator; elevenlabs:Haytham@eleven_v3 for the older model)
 #   ^ the show configuration. With --brain and --robot the TV layer runs on the robot: nothing happens at start; the first reply with a
 #   video wakes the TV (15-25 s) and casts, 90 s of idle switches it off (--tv-off-after), so does Ctrl-C. --tv-via laptop casts from here.;
 #     with --robot the gesture layer is on too: the robot waves at a greeting, bows at a goodbye, turns its head and lifts its hands while it talks (--gesture off)
@@ -252,10 +252,13 @@ The music and its licence are described in `tv_media/music/README.md` (Pixabay C
 attribution; the MP3 itself is not synced to the robot, only the MP4 is). The fonts in `tv_media/_fonts/` are SIL OFL
 (Bebas Neue, Tajawal). `tests/test_media_refs.py` checks the three clips exist and have the right format.
 
-Voice for the dialogue (`--speak elevenlabs:...`): `asr/tts_backends.py` sends ElevenLabs `voice_settings` for a calm,
-warm, confident delivery (stability 0.6 — snapped to 0.5 "Natural" on Eleven v3, which only has three steps —
-similarity_boost 0.8, style 0.25, speaker boost on, speed 0.95). Override any key with JSON in
-`ELEVENLABS_VOICE_SETTINGS='{"stability": 0.5, "speed": 1.0}'` (`null` sends none); Munsit takes
+Voice for the dialogue (`--speak elevenlabs:...`): the default model is **Eleven v4** (`elevenlabs:Voice@eleven_v3` etc.
+picks another), the expressive one: `asr/tts_backends.py` sends `voice_settings` stability 0.35 and similarity_boost 0.8
+(v4 takes no style or speed), keeps `!` and `?` in the text (they carry the delivery) and turns `[[emotion:NAME]]`
+markers in an answer into v4 audio tags (`[laughs]`, `[whispers]`, `[sighs]`, `[excited]`, `[nervous]`, `[sarcastic]`
+...; the 712 answers carry some). On v2/v3 models the settings are calm and warm (stability 0.6 — snapped to 0.5
+"Natural" on Eleven v3, which only has three steps — similarity_boost 0.8, style 0.25, speaker boost on, speed 0.95).
+Override any key with JSON in `ELEVENLABS_VOICE_SETTINGS='{"stability": 0.5}'` (`null` sends none); Munsit takes
 `MUNSIT_VOICE_SETTINGS='{"stability": 0.5, "speed": 0.95}'` the same way. VoiceTut has no speed/emotion input.
 
 ### Awards ceremony media
@@ -345,6 +348,8 @@ right word. No new column: the markers sit in the answer text, and Q speaks the 
 |---|---|
 | `[[slide:alex/alex_p01.mp4]]` | cast this file (a name or a relative path under `tv_media/`, forward slashes; `.mp4`, `.png`, `.jpg`) and speak the text that follows it, up to the next marker |
 | `⏸` (U+23F8, the pause sign the written scripts use) | a pause of about 0.8 s inside the voice (`PAUSE_S`); `⏸⏸` is two pauses (1.6 s), and so on |
+| `[[emotion:laughs]]` | how the words after it are said, on an ElevenLabs Eleven v3/v4 voice: becomes the audio tag `[laughs]` in the text sent to ElevenLabs (`[excited]`, `[whispers]`, `[sighs]`, `[nervous]`, `[sarcastic]`, `[cheerful]`, `[curious]` ...). Silent on every other voice; never shown on the page |
+| `[[sound:applause]]` | play `sounds/applause.wav` (any 16-bit WAV under `sounds/`, by name) at this point of the voice, through the same speaker as the voice (the robot's, or the laptop's), inside the busy gate; a missing file is logged ("sound marker [[sound:x]]: no sounds/x.wav; ignored") and the voice goes on; with no voice (`--brain` alone) sounds are skipped. The awards ceremony says the name, then `[[gesture:clap]] [[sound:applause]]`: both arms clap while the applause sounds from Q |
 | `[[gesture:wave both]]` | start this gesture when the voice reaches this point, i.e. with the text that follows it. The cell is anything the gesture column takes (`q_gestures.parse_cell`): `wave both`, `wave right`, `bow`, `raise right`, `stretch`, `come on`, `hug`, `Victory`, `H_Wave_B`, `head left`, `talk`, `look`, `... x2`; `none` lowers the arms and stops the gesture for the rest of the answer. Only upper-body motions, as for the column: a refused name (`walk`) is logged ("gesture marker [[gesture:walk]] refused ... ignored") and nothing happens |
 
 How the pieces fit:
@@ -447,7 +452,7 @@ and TV; no listener is started, nothing reaches a robot).
 
 ## Awards ceremony
 
-At the end of the 712 forum dialogue Q hands out the awards: 52 recipients in 8 awards, called **prize tier by prize
+At the end of the 712 forum dialogue Q hands out the awards: 54 recipients in 8 awards, called **prize tier by prize
 tier** (certificates, medals, trophies, big trophies, then the two awards announced on stage; inside a tier award by
 award, inside an award CDS, CTS, OPET, Management), each with a 30 s clip on the TV (`tv_media/awards/`, made by
 `scripts/build_awards_media.py` from the sheet: `awards.json` with the tiers, the awards and the recipients in call
@@ -466,8 +471,8 @@ the stop phrases and the panic key behave exactly as in [Presentations, pauses a
   content words, so chatter with "الجوائز" in it does not start anything; a sentence with **قبل / before / مش / لسه** never
   does, so the 712 Q16 question ("عايز حاجة مننا قبل ما نبدأ توزيع الجوائز") goes to the brain as it should, and neither does
   a question ("هل نبدأ التكريم؟", "نكرم الفريق إمتى؟": a question mark, a question word, هل or ولا). "نبدأ الحفل" is not a
-  trigger (the MC opens the evening with it). In `--wake strict` the trigger needs the wake word ("يا كيو نبدأ التكريم")
-  or the attention window, as any other sentence;
+  trigger (the MC opens the evening with it). In `--wake strict` too a trigger phrase starts the ceremony WITHOUT the wake
+  word ("يلا بينا نوزع الجوائز", heard on stage 6 Dec 2026): the phrases are the MC's cue, specific and awards-only;
 * **→ (right arrow) anywhere on the laptop, or the page's Next button, while the ceremony is armed**, or **"يا كيو التالي" /
   "يا كيو يلا"**: while armed a heard next-word, go-word or jump starts it only with the wake word, in every wake mode (not
   the attention window, which lenient mode opens after every answer), so the MC's "يلا" or "التالي" to the hall starts
@@ -504,7 +509,7 @@ still ask Q something between two calls); while a call is spoken only a stop phr
 ```
 [[slide:awards/tier_trophy.mp4]] وننتقل دلوقتي إلى الدروع.                        <- only when the prize tier changes (the tier's card); the first call says "نبدأ بشهادات التقدير"
 [[slide:awards/card_spark.mp4]] والجائزة التالية: جائزة الإبداع، للأفراد.          <- only when the award changes (the award's card); the first call says "الجائزة الأولى"
-[[slide:awards/22_mariam_shrief_ramadan.mp4]] جائزة الإبداع، درع وشهادة، من استوديو التصميم: ⏸ [[gesture:clap]] مريم شريف رمضان! ⏸ <note_ar if any>
+[[slide:awards/22_mariam_shrief_ramadan.mp4]] جائزة الإبداع، درع وشهادة، من استوديو التصميم: ⏸ مريم شريف رمضان! ⏸ <note_ar if any> [[gesture:clap]] [[sound:applause]]
 ```
 
 The prize (`prize_ar`: درع وشهادة, ميدالية وشهادة, شهادة تقدير, كأس وشهادة) is said once per recipient, right after the
@@ -513,8 +518,8 @@ award's name. The tier lines are `q_awards.TIER_SAY` (شهادات التقدي�
 
 Studio phrases: CDS → استوديو التصميم, CTS → الاستوديو التقني, OPET → أوبت, Management → الإدارة, All departments → على
 مستوى الشركة كلها; categories: Individual → للأفراد, Managers → للمديرين, Best department achievement → لأفضل إنجاز قسم,
-Best department film → لأفضل فيلم قسم. A **tbd** row (the two awards announced on stage, orders 51 and 52) casts its
-suspense clip (`awards/51_tbd_keystone.mp4`, `52_tbd_frame.mp4`; after the stage tier's card and the award's card, which
+Best department film → لأفضل فيلم قسم. A **tbd** row (the two awards announced on stage, orders 53 and 54) casts its
+suspense clip (`awards/53_tbd_keystone.mp4`, `54_tbd_frame.mp4`; after the stage tier's card and the award's card, which
 always change for those two) and says "جائزة حجر الزاوية، كأس وشهادة كبرى… ⏸ والفائز يُعلن على المسرح!"; a tbd row
 without a clip keeps the card. The clap (`[[gesture:clap]]`; `wave both` when the gesture layer does not know
 `clap`) starts when the award and studio words have been said, runs through the silence and the name, and the arms come
@@ -695,6 +700,47 @@ python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.m
   once, and the voice goes on without movement.
 * The layered `H_*`/`Hd_*` names are sent with `"version": "v2"`; only `wave` (both) has been played on this robot
   through the REST API so far (recorded in `yanshee_sim`). The first use of another name is a test.
+
+### A Bluetooth speaker instead of the robot's own (`--robot-out anker`)
+
+For a hall, Q's voice can go to a paired Bluetooth speaker while the robot's microphone keeps listening. The Yanshee's
+Raspbian has `bluealsa` (an ALSA bridge, no PulseAudio) and the Pi's built-in Bluetooth; the player script then opens
+that ALSA device instead of `default`. Paired on 6 Dec 2026: an **Anker PowerConf** (classic address `F4:9D:8A:5D:18:6D`;
+the `CB:9D:...` address it also advertises is its BLE side and does not pair). Once, on the robot (`ssh pi@IP`):
+
+```
+(echo "agent NoInputNoOutput"; echo "default-agent"; echo "scan on"; sleep 10; echo "pair F4:9D:8A:5D:18:6D"; sleep 12;
+ echo "trust F4:9D:8A:5D:18:6D"; echo "connect F4:9D:8A:5D:18:6D"; sleep 8; echo quit) | bluetoothctl   # speaker in pairing mode
+sudo tee -a /etc/asound.conf <<'EOF2'
+pcm.anker { type plug  slave.pcm { type bluealsa  device "F4:9D:8A:5D:18:6D"  profile "a2dp" } }
+EOF2
+```
+
+(`/etc/asound.conf`, not `~/.asoundrc`: the player runs as root.) The speaker is trusted, so it reconnects by itself when
+switched on near the robot; check with `bluetoothctl info F4:9D:8A:5D:18:6D | grep Connected`. Then:
+
+```
+python3 asr/robot_audio.py IP --out anker --play asr/tts_samples/voicetut_Hassan.wav     # Q's voice from the speaker
+python3 asr/live_arabic_web.py ... --robot IP --robot-out anker                           # the show
+```
+
+The speaker's volume is its own buttons or `amixer -D bluealsa sset 'Anker PowerConf - A2DP' 80%` on the Pi (`--robot-volume`
+sets the robot's card, which is silent then). The echo lag used by the microphone gate gets 0.25 s more for Bluetooth
+(`BT_EXTRA_LAG_S`). Known risk of the Pi 3B: Wi-Fi and Bluetooth share one antenna, so Q's voice streaming over Wi-Fi and
+playing over Bluetooth at the same time can stutter; if it does on the day, keep the speaker a metre from the robot, and
+fall back to the robot's speakers (`--robot-out default`) or to the laptop paired with the speaker (no `--robot`, the page
+plays the voice).
+
+The speaker's microphone over Bluetooth is NOT an option: that is the hands-free profile (HFP), telephone-quality 8 kHz mono,
+which also drops the speaker's output to the same quality while active, and the Pi 3B's Bluetooth chip cannot route that
+audio over its UART link (bluealsa 0.7 offers HFP, the chip does not). The PowerConf is also a USB speakerphone: plugged
+into the Pi's USB (the robot's rear ports; keep it on its own battery) it appears as a sound card with echo cancellation,
+`arecord -l` on the robot shows its name, and `--robot-mic plughw:PowerConf --robot-out plughw:PowerConf` uses it for both
+directions with no Bluetooth at all. Tried 6 Dec 2026: card 1 "PowerConf" (playback S16 stereo 48 kHz, capture mono 48 kHz;
+`plughw:` converts), Q's voice clean, send-to-microphone lag 1.69 s measured on its own microphone (`--latency`), speech
+at -16 to -30 dBFS. Two habits of the device: its noise suppression outputs digital silence until someone speaks (a quiet
+room records all zeros; that is not a fault), and its MUTE button (red LED) silences the microphone with no sign on the Pi:
+check the LED first. Its own volume: the buttons, or `amixer -c PowerConf sset PCM 100%` on the Pi.
 
 ## Egyptian-dialect benchmark (Casablanca / Egypt / test, 846 clips, 1.02 h)
 

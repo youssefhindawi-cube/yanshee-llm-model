@@ -175,6 +175,10 @@ sound comes 1.5 to 2.5 s after the text reply.
 
 ---
 
+- Bluetooth speaker (Anker PowerConf) paired with the robot on 6 Dec 2026: `--robot-out anker` (README "A Bluetooth speaker instead of
+  the robot's own"). The Pi 3B shares one antenna between Wi-Fi and Bluetooth: watch for stutter; the robot's own speakers
+  stay the fallback.
+
 ## 7. Open work
 
 From `FINDINGS.md` §11 and the exhibition plan:
@@ -204,7 +208,7 @@ From `FINDINGS.md` §11 and the exhibition plan:
    --voice voicetut:Hassan --noise 15`. Still untested on the real robot: the marker gestures' timing against the voice,
    `bow`/`Hug`/`Victory` from the rest pose. `python3 scripts/build_brief_pdf.py` rebuilds the PDF brief.
 
-9. 6 Dec 2026: show mode = `--wake strict --panic-key esc` (FINDINGS §10l). The awards ceremony (q_awards.py, 52 clips in
+9. 6 Dec 2026: show mode = `--wake strict --panic-key esc` (FINDINGS §10l). The awards ceremony (q_awards.py, 54 clips in
    tv_media/awards, arrow keys) and the clap gesture are built and unit-tested but NOT yet tried on the robot or a TV:
    rehearse the finale clip volume on the TV, the clap with the robot held, and the cast-to-name timing (REVEAL_PAUSES).
    The Q visual mark is our own design pending the director's. Awards media for the robot is ~45 MB (re-sync at start).

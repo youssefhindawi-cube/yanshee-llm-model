@@ -70,8 +70,30 @@ def test_elevenlabs_sends_calm_warm_settings_by_default(env, monkeypatch):
     assert body["model_id"] == "eleven_multilingual_v2" and body["language_code"] == "ar"
 
 
+def test_elevenlabs_v4_is_the_default_expressive_and_sends_only_its_two_settings(env, monkeypatch):
+    tts, body = eleven_body(monkeypatch)            # default model: eleven_v4
+    assert body["model_id"] == "eleven_v4" and "language_code" not in body and tts.expressive
+    assert body["voice_settings"] == {"stability": pytest.approx(0.35), "similarity_boost": pytest.approx(0.8)}
+    monkeypatch.setenv("ELEVENLABS_VOICE_SETTINGS", '{"stability": 0.5, "style": 0.4, "speed": 0.9, "clone_strength": 0.1}')
+    tts, body = eleven_body(monkeypatch, model="eleven_v4_turbo")
+    assert body["voice_settings"] == {"stability": 0.5, "similarity_boost": pytest.approx(0.8), "clone_strength": 0.1}   # style/speed dropped on v4
+
+
+def test_spoken_wrapper_keeps_tags_and_punctuation_only_for_an_expressive_voice():
+    class Engine(object):
+        expressive = True
+
+        def synth(self, text):
+            yield text
+    spoken = tts_backends.Spoken(Engine())
+    assert list(spoken.synth(u"[[emotion:laughs]] مكتفي بالكهرباء! ⏸ [[emotion: Whispers ]] هنتكلم؟ (سر)")) == [u"[laughs] مكتفي بالكهرباء! ⏸ [whispers] هنتكلم؟ سر"]
+    plain = Engine()
+    plain.expressive = False
+    assert list(tts_backends.Spoken(plain).synth(u"[[emotion:laughs]] مكتفي بالكهرباء! هنتكلم؟")) == [u"مكتفي بالكهرباء. هنتكلم."]
+
+
 def test_elevenlabs_v3_snaps_stability_to_its_three_steps(env, monkeypatch):
-    tts, body = eleven_body(monkeypatch)            # default model: eleven_v3
+    tts, body = eleven_body(monkeypatch, model="eleven_v3")
     vs = body["voice_settings"]
     assert vs["stability"] in (0.0, 0.5, 1.0) and vs["stability"] == 0.5
     assert vs["speed"] == pytest.approx(0.95) and vs["use_speaker_boost"] is True

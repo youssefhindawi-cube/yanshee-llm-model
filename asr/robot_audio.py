@@ -33,9 +33,24 @@ import numpy as np
 
 MIC_RATE = 16000
 MIC_BLOCK = 2048                       # bytes per read = 64 ms at 16 kHz
-MIC_CMD = "arecord -q -D default -f S16_LE -c 1 -r %d -t raw -" % MIC_RATE
-MIC_CLEANUP_CMD = "pkill -xf '%s'; true" % MIC_CMD       # the microphone only (the player keeps running)
-CLEANUP_CMD = "pkill -xf '%s'; pkill -f '[q]_player.py'; true" % MIC_CMD   # ours only; the robot's own services do not use these
+DEFAULT_MIC = "default"        # the robot's own microphone; e.g. plughw:PowerConf for a USB speakerphone plugged into the Pi
+
+
+def mic_cmd(mic=DEFAULT_MIC):
+    return "arecord -q -D %s -f S16_LE -c 1 -r %d -t raw -" % (mic, MIC_RATE)
+
+
+def mic_cleanup_cmd(mic=DEFAULT_MIC):
+    """Kill our microphone stream only (the player keeps running)."""
+    return "pkill -xf '%s'; true" % mic_cmd(mic)
+
+
+def cleanup_cmd(mic=DEFAULT_MIC):
+    """Kill our two audio processes only; the robot's own services do not use these."""
+    return "pkill -xf '%s'; pkill -f '[q]_player.py'; true" % mic_cmd(mic)
+
+
+MIC_CMD, MIC_CLEANUP_CMD, CLEANUP_CMD = mic_cmd(), mic_cleanup_cmd(), cleanup_cmd()   # the defaults, for readers and tests
 SUDO = "sudo -n "                      # the robot's own services use the sound card as root; ALSA's dmix/dsnoop shared memory is then
                                        # root-only, so our two audio processes run as root too (pi has passwordless sudo on the Yanshee)
 PLAY_RATE = 24000
@@ -43,6 +58,14 @@ BLOCK_MS = 20
 BLOCK_BYTES = PLAY_RATE * 2 * BLOCK_MS // 1000
 REMOTE_PLAYER = "/home/pi/q_player.py"
 PLAYER_CMD = "python3 -u %s %d %d" % (REMOTE_PLAYER, PLAY_RATE, BLOCK_BYTES)
+DEFAULT_OUT = "default"        # the robot's own speakers; "anker" = the paired Bluetooth speaker (pcm.anker in /etc/asound.conf on the Pi,
+                               # bluealsa A2DP; see README "A Bluetooth speaker instead of the robot's own")
+BT_EXTRA_LAG_S = 0.25          # a Bluetooth speaker sounds this much later than the robot's own (A2DP buffering)
+
+
+def player_cmd(out=DEFAULT_OUT):
+    """The player's command line on the Pi; the third argument is the ALSA output device."""
+    return PLAYER_CMD if out == DEFAULT_OUT else "%s %s" % (PLAYER_CMD, out)
 DEFAULT_USER, DEFAULT_PASSWORD = "pi", os.environ.get("YANSHEE_PASSWORD", "raspberry")
 REST_PORT = 9090
 ECHO_LAG_S = 0.85                      # send -> sounds on the robot -> its microphone -> here (measured 2026-11-04 with --latency)
@@ -55,7 +78,8 @@ CONNECT_WAIT_S = 40            # seconds allowed per attempt
 PLAYER = r'''
 import collections, fcntl, subprocess, sys, threading, time
 rate, block = int(sys.argv[1]), int(sys.argv[2])
-p = subprocess.Popen(["aplay", "-q", "-D", "default", "-f", "S16_LE", "-c", "1", "-r", str(rate), "-t", "raw", "-B", "150000", "-"],
+dev = sys.argv[3] if len(sys.argv) > 3 else "default"
+p = subprocess.Popen(["aplay", "-q", "-D", dev, "-f", "S16_LE", "-c", "1", "-r", str(rate), "-t", "raw", "-B", "150000", "-"],
                      stdin=subprocess.PIPE)
 try:
     fcntl.fcntl(p.stdin.fileno(), 1031, 8192)
@@ -124,8 +148,12 @@ class RobotAudio:
     """connect() then: frames and {"cmd": "start"} messages go to sink(item); play(sr, pcm) sounds on the robot; muted says
     whether the microphone is being ignored because the robot is (about to be) talking."""
 
-    def __init__(self, host, sink=None, user=DEFAULT_USER, password=DEFAULT_PASSWORD, tail=0.6, lag=ECHO_LAG_S, log=None):
+    def __init__(self, host, sink=None, user=DEFAULT_USER, password=DEFAULT_PASSWORD, tail=0.6, lag=ECHO_LAG_S, log=None, out=DEFAULT_OUT, mic=DEFAULT_MIC):
         self.host, self.user, self.sink, self.tail, self.lag = host, user, sink or (lambda item: None), tail, lag
+        self.mic = mic or DEFAULT_MIC   # ALSA capture device on the Pi (default = the robot's microphone)
+        self.out = out or DEFAULT_OUT   # ALSA device the player opens on the Pi (default = its speakers, anker = the Bluetooth speaker)
+        if self.out != DEFAULT_OUT:
+            self.lag += BT_EXTRA_LAG_S
         self.log = log or (lambda s: print("    robot: " + s, flush=True))
         self.env = dict(os.environ, SSHPASS=password)
         self.ssh = ["sshpass", "-e", "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
@@ -179,7 +207,7 @@ class RobotAudio:
         return self
 
     def _cleanup_cmd(self):
-        return CLEANUP_CMD.replace("pkill", self.sudo + "pkill")
+        return cleanup_cmd(self.mic).replace("pkill", self.sudo + "pkill")
 
     def _start_player(self):
         """Start the player on the Pi and wait (up to 20 s) for its "ready"; only then it becomes self.play_proc. The Popen is
@@ -187,7 +215,7 @@ class RobotAudio:
         reading from None; a player that does not get ready is killed here."""
         with self.player_lock:
             self._player_t = time.time()
-            proc = subprocess.Popen(self.ssh + [self.sudo + PLAYER_CMD], env=self.env,
+            proc = subprocess.Popen(self.ssh + [self.sudo + player_cmd(self.out)], env=self.env,
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             said, deadline = [], time.time() + 20
             while time.time() < deadline:
@@ -232,7 +260,7 @@ class RobotAudio:
     def _mic_loop(self):
         first = True
         while not self.stop.is_set():
-            p = subprocess.Popen(self.ssh + [self.sudo + MIC_CMD], env=self.env,
+            p = subprocess.Popen(self.ssh + [self.sudo + mic_cmd(self.mic)], env=self.env,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.mic_proc = p
             self.sink({"cmd": "start", "device": "Yanshee microphone at %s%s" % (self.host, "" if first else " (reconnected)"), "rate": MIC_RATE})
@@ -255,7 +283,7 @@ class RobotAudio:
             self.log("microphone stream ended (ssh exit %d%s); reconnecting in 2 s" % (rc, ", " + err[-120:] if err else ""))
             time.sleep(2)
             try:                                             # the old arecord outlives its dropped ssh session on the Pi
-                self._run(self.sudo + MIC_CLEANUP_CMD, timeout=15)
+                self._run(self.sudo + mic_cleanup_cmd(self.mic), timeout=15)
             except (OSError, subprocess.TimeoutExpired):
                 pass
 
@@ -345,13 +373,17 @@ def main():
     ap.add_argument("--play", metavar="FILE.wav", help="play a 16-bit WAV through the robot's speakers")
     ap.add_argument("--latency", action="store_true", help="play a beep and time it on the robot's own microphone")
     ap.add_argument("--volume", type=int, help="set the robot's volume (0-100) through its REST API")
+    ap.add_argument("--mic", default=DEFAULT_MIC, metavar="DEVICE", help="ALSA capture device on the robot for --record/--latency: default = its own "
+                    "microphone; plughw:PowerConf = a USB speakerphone plugged into the Pi (arecord -l on the robot lists the names)")
+    ap.add_argument("--out", default=DEFAULT_OUT, metavar="DEVICE", help="ALSA output device on the robot for --play/--latency: default = its own speakers, "
+                    "anker = the paired Anker PowerConf over Bluetooth (pcm.anker in the Pi's /etc/asound.conf)")
     a = ap.parse_args()
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from tts_backends import read_wav, wav_bytes
 
     got = []
     robot = RobotAudio(a.host, sink=lambda item: got.append((time.time(), item)) if not isinstance(item, dict) else print("mic:", item["device"]),
-                       user=a.user, password=a.password)
+                       user=a.user, password=a.password, out=a.out, mic=a.mic)
     if a.volume is not None:
         print("volume now %s" % robot.set_volume(a.volume))
     need_mic, need_player = bool(a.record or a.latency), bool(a.play or a.latency)

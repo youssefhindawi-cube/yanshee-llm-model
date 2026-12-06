@@ -699,6 +699,9 @@ confirmed was fixed the same day, each with a regression test:
 - shift+→ / shift+← also drive the ceremony (plain arrows stay); keep the Q page focused on stage.
 - q_tv.py tests: the two failures were stale expectations after the TV-label work (names file pushed to the Pi, a class
   default for `want_mac`); fixed, suite green.
+- First live try on the robot with the Anker over USB (6 Dec): Cohere wrote "يا گيو، أنت مين؟" with a Persian gaf -> "not
+  for Q" in strict mode, and "ميم كيو." -> fallback. q_yanshee.fix_letters() now folds Persian/Urdu-block letters to Arabic
+  before the trigger patterns and norm(), and ASR_FIXES maps ميم -> مين (tests/test_matcher_asr.py).
 Still not tried on hardware: everything in HANDOVER item 9.
 
 ## 11. Open items / suggested next steps

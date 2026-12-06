@@ -127,19 +127,19 @@ def test_composed_lines(tmp_path, monkeypatch):
     # the first call: the tier's card and line, the award's card and header, the clip with the award, the prize, the studio, the name
     assert first == (u"[[slide:awards/tier_trophy.mp4]] نبدأ بالدروع. "
                      u"[[slide:awards/card_spark.mp4]] الجائزة الأولى: جائزة الإبداع، للأفراد. "
-                     u"[[slide:awards/01_mariam.mp4]] جائزة الإبداع، درع وشهادة، من استوديو التصميم: ⏸ [[gesture:clap]] مريم شريف رمضان!")
+                     u"[[slide:awards/01_mariam.mp4]] جائزة الإبداع، درع وشهادة، من استوديو التصميم: ⏸ مريم شريف رمضان! [[gesture:clap]] [[sound:applause]]")
     assert q.split_segments(first) == [("awards/tier_trophy.mp4", None, u"نبدأ بالدروع."), ("awards/card_spark.mp4", None, u"الجائزة الأولى: جائزة الإبداع، للأفراد."),
-                                       ("awards/01_mariam.mp4", None, u"جائزة الإبداع، درع وشهادة، من استوديو التصميم:"), (None, "clap", u"⏸ مريم شريف رمضان!")]
+                                       ("awards/01_mariam.mp4", None, u"جائزة الإبداع، درع وشهادة، من استوديو التصميم: ⏸ مريم شريف رمضان!"), (None, "clap", u"[[sound:applause]]")]
     assert q.pause_pieces(u"⏸ مريم شريف رمضان!") == [(A.REVEAL_PAUSES, u"مريم شريف رمضان!")]       # the name after REVEAL_PAUSES of silence
     # same award and tier as the call before: no headers; the prize is said once per recipient; the note after the name, one pause before it
     second = A.compose(r[1], d, prev_award="spark", prev_tier="trophy")
-    assert second == u"[[slide:awards/02_ahmed.mp4]] جائزة الإبداع، شهادة، من أوبت: ⏸ [[gesture:clap]] أحمد علي! ⏸ أصغر عضو في الفريق"
+    assert second == u"[[slide:awards/02_ahmed.mp4]] جائزة الإبداع، شهادة، من أوبت: ⏸ أحمد علي! ⏸ أصغر عضو في الفريق [[gesture:clap]] [[sound:applause]]"
     assert second.startswith("[[slide:") and "[[gesture:clap]]" in second and second.count(u"شهادة") == 1
     # the tier and the award change: the tier's card ("وننتقل..."), then the header on the award's card, with the category
     third = A.compose(r[2], d, prev_award="spark", prev_tier="trophy")
     assert third.startswith(u"[[slide:awards/tier_big_trophy.mp4]] وننتقل دلوقتي إلى الكؤوس. [[slide:awards/card_lead.mp4]] والجائزة التالية: جائزة القيادة، للمديرين. "
-                            u"[[slide:awards/03_sara.mp4]] جائزة القيادة، درع، من الإدارة: ⏸ [[gesture:clap]] سارة نبيل!")
-    assert A.compose(r[3], d, prev_award="lead", prev_tier="big_trophy") == u"[[slide:awards/04_omar.mp4]] جائزة القيادة، درع، من الاستوديو التقني: ⏸ [[gesture:clap]] عمر حسن!"
+                            u"[[slide:awards/03_sara.mp4]] جائزة القيادة، درع، من الإدارة: ⏸ سارة نبيل! [[gesture:clap]] [[sound:applause]]")
+    assert A.compose(r[3], d, prev_award="lead", prev_tier="big_trophy") == u"[[slide:awards/04_omar.mp4]] جائزة القيادة، درع، من الاستوديو التقني: ⏸ عمر حسن! [[gesture:clap]] [[sound:applause]]"
     # only the award changes (same tier): the award's card alone; only the tier changes: the tier's card alone
     assert A.compose(r[2], d, prev_award="spark", prev_tier="big_trophy").startswith(u"[[slide:awards/card_lead.mp4]] والجائزة التالية")
     assert A.compose(r[3], d, prev_award="lead", prev_tier="trophy").startswith(u"[[slide:awards/tier_big_trophy.mp4]] وننتقل دلوقتي إلى الكؤوس. [[slide:awards/04_omar.mp4]]")
@@ -250,14 +250,15 @@ def test_trigger_starts_the_ceremony_and_next_calls_each_recipient(tmp_path, mon
     assert until(lambda: u"مريم شريف رمضان!" in said(order), 8.0), order
     assert slides(order)[-3:] == ["awards/tier_trophy.mp4", "awards/card_spark.mp4", "awards/01_mariam.mp4"]
     clap = A.clap_cell()                                                    # "clap" once q_gestures knows it, "wave both" until then
-    assert until(lambda: ("gesture", clap) in order) and any(c[0] == "marker" and c[1] == clap and c[2] == u"مريم شريف رمضان!" for c in hub.gestures.calls)
+    assert until(lambda: ("gesture", clap) in order) and any(c[0] == "marker" and c[1] == clap and c[2] == "" for c in hub.gestures.calls)   # nothing said after the clap
     snap = hub.of("awards")[-1]
     assert snap["index"] == 1 and snap["name"] == u"مريم شريف رمضان" and snap["award"] == u"جائزة الإبداع" and snap["tier"] == u"الدروع" and snap["total"] == 6
     assert quiet(hub)
-    rid = hub.of("reply")[-1]["id"]                                         # the clap started before the name's audio was sent (the fake voice records "say" when it synthesises, ahead of the playback)
+    rid = hub.of("reply")[-1]["id"]                                         # the name, then the clap with the applause clip (sounds/applause.wav, 4.5 s) as the last audio
     g = [e for e in hub.of("gesture") if e.get("id") == rid and "(marker)" in e["text"]]
     audio = [e for e in hub.of("audio") if e["id"] == rid]
-    assert len(g) == 1 and len(audio) == 4 and audio[2]["t"] <= g[0]["t"] <= audio[3]["t"] and audio[3]["t"] - audio[2]["t"] >= 0.1 + A.REVEAL_PAUSES * 0.1 - 0.05
+    assert len(g) == 1 and len(audio) == 5 and audio[3]["t"] <= g[0]["t"] <= audio[4]["t"] + 0.05 and audio[3]["t"] - audio[2]["t"] >= 0.1 + A.REVEAL_PAUSES * 0.1 - 0.05
+    assert audio[4]["audio_s"] == 4.5 and hub.of("sound")[-1]["text"].startswith("sound: applause")
     assert until(lambda: any("name sent" in l and "after the cast" in l for l in lines)), lines    # the timing log for the rehearsal
     # next again: same award, no header, the note
     hear(u"يا كيو اللي بعده")
@@ -494,17 +495,22 @@ def test_auto_arm_after_q17_then_next_starts(tmp_path, monkeypatch):
     hub2.awards.close()
 
 
-def test_strict_wake_mode_needs_the_wake_word_or_the_window_for_the_trigger(tmp_path, monkeypatch):
+def test_strict_wake_mode_trigger_phrases_start_without_the_wake_word(tmp_path, monkeypatch):
+    """The MC's cue is the trigger: "يلا بينا نوزع الجوائز" (heard on stage 6 Dec 2026) starts the ceremony in strict mode
+    with no "يا كيو"; a question about the awards or a NOT_TRIGGER sentence still does not."""
     hub, order, hear, log, lines, attention = make_awards_pipeline(tmp_path, monkeypatch, wake="strict")
     cer = hub.awards
-    ev = hear(u"نبدأ التكريم")
-    assert ev["ignored"] is True and cer.state == "off"                   # not for Q
-    attention["until"] = time.monotonic() + 5
-    ev = hear(u"نبدأ التكريم")
+    ev = hear(u"هل نوزع الجوائز دلوقتي؟")
+    assert cer.state == "off"                                             # a question: not the cue
+    ev = hear(u"يلا بينا نوزع الجوائز")
     assert ev["why"] == "awards: ceremony started" and cer.state == "running"
     assert quiet(hub)
     cer.reset("test")
     attention["until"] = 0.0
+    ev = hear(u"نبدأ التكريم")
+    assert ev["why"] == "awards: ceremony started" and cer.state == "running"
+    assert quiet(hub)
+    cer.reset("test")
     ev = hear(u"يا كيو يلا نكرم الفريق")
     assert cer.state == "running"
     assert quiet(hub)

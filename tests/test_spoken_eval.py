@@ -23,7 +23,34 @@ def test_parse_cases_skips_comments_and_blanks_and_extra_columns():
             u"مين مؤسس كيوب\tWho founded Cube?\n"
             u"  الجو حلو النهارده \t (fallback) \t note\n"
             u"   # indented comment\n")
-    assert se.parse_cases(text) == [(u"مين مؤسس كيوب", u"Who founded Cube?"), (u"الجو حلو النهارده", u"(fallback)")]
+    assert se.parse_cases(text) == [(u"مين مؤسس كيوب", u"Who founded Cube?", ""), (u"الجو حلو النهارده", u"(fallback)", "note")]
+    assert se.case_tag((u"q", u"Row")) == "" and se.case_tag((u"q", u"Row", u"S:<q>")) == u"S:<q>"
+
+
+def test_speech_parts_split_at_the_splice_mark():
+    assert se.speech_parts(u"يا كيو، | ممكن تعرفنا بنفسك") == [u"يا كيو،", u"ممكن تعرفنا بنفسك"]
+    assert se.speech_parts(u"ممكن تعرفنا بنفسك | يا كيو") == [u"ممكن تعرفنا بنفسك", u"يا كيو"]
+    assert se.speech_parts(u"ممكن تعرفنا بنفسك") == [u"ممكن تعرفنا بنفسك"]
+    assert se.speech_parts(u" | a |  | b | ") == ["a", "b"]
+
+
+def test_cases_712_calls_file_has_every_row_in_every_form():
+    cases = se.load_cases(os.path.join(ROOT, "tools", "cases_712_calls.tsv"))
+    forms = [u"يا كيو، <q>", u"كيو، <q>", u"<q> يا كيو", u"يا كيوب <q>", u"روبوت، <q>", u"<q>"]
+    for n in range(1, 18):
+        mine = [c for c in cases if c[1] == "712 Q%02d" % n]
+        for phr in ("S", "T", "K1", "K2"):
+            for form in forms:
+                if phr == "T" and n in (3, 5):            # title = the question's tail / one word: a fragment, expected "(fallback)"
+                    assert any(c[1] == u"(fallback)" and c[2] == phr + ":" + form for c in cases), (n, phr, form)
+                    continue
+                assert any(c[2] == phr + ":" + form for c in mine), (n, phr, form)
+    for q, _, tag in cases:
+        parts = se.speech_parts(q)
+        if tag.split(":", 1)[1] in forms[:-1] and not tag.startswith("S:fluent"):
+            assert len(parts) == 2, q
+        else:
+            assert len(parts) == 1, q
 
 
 def test_parse_cases_rejects_a_line_without_a_tab():
@@ -58,6 +85,11 @@ def test_title_matches_fallback_means_no_row():
     assert se.title_matches(u"(fallback)", u"(fallback)")
     assert se.title_matches(u"(FALLBACK)", se.DROPPED)        # a dropped (noise) sentence is also "no answer"
     assert not se.title_matches(u"(fallback)", u"Greeting · تحية")
+    # what the strict gate stops is no answer either, and never the expected row
+    assert se.title_matches(u"(fallback)", se.NOT_FOR_Q + u" 712 Q05 · المرتب")
+    assert se.title_matches(u"(fallback)", se.FRAGMENT + u" 712 Q05 · المرتب (1 content word, score 0.80)")
+    assert not se.title_matches(u"712 Q05", se.NOT_FOR_Q + u" 712 Q05 · المرتب")
+    assert not se.title_matches(u"712 Q05", se.FRAGMENT + u" 712 Q05 · المرتب (1 content word, score 0.80)")
     assert not se.title_matches(u"Greeting", u"(fallback)")
     assert not se.title_matches(u"Greeting", se.DROPPED)
 
@@ -196,6 +228,70 @@ def test_decide_mirrors_the_live_pipeline():
     assert title.startswith("Greeting")
     title, _ = se.decide(u"", rules, fallback, q_yanshee.wake_split, q_yanshee.best_answer, lambda t: True)
     assert title == se.DROPPED
+
+
+def test_decide_strict_mirrors_the_live_strict_gate():
+    """asr/live_arabic_web.py --wake strict on one sentence: trigger -> its rest; no trigger -> only a 712 row heard nearly
+    whole (score >= 0.8, >= 2 content words); the fragment rule on top (2 content words with the trigger, 3 without,
+    unless a full match)."""
+    import q_yanshee as q
+    rules, fallback = q.load_brain(os.path.join(ROOT, "Q_Brain_Brief_Yanshee_ar.md"))
+    never = lambda t: False
+    d = lambda t: se.decide_strict(t, rules, fallback, q, never)[0]
+    assert d(u"يا كيو") == se.WAKE_TITLE
+    assert d(u"يا كيو، مكتبكم فين") .startswith("Where are you?")                  # trigger: the rest, a full match
+    assert d(u"يا كيو، تفتكر تستحق جايزة مع فريق كيوب النهارده؟").startswith("712 Q11")
+    assert d(u"تفتكر تستحق جايزة مع فريق كيوب النهارده؟").startswith("712 Q11")   # the scripted door, no trigger
+    assert d(u"مكتبكم فين").startswith(se.NOT_FOR_Q) and "Where are you?" in d(u"مكتبكم فين")   # not scripted: not for Q
+    assert d(u"الجو حلو النهارده") == se.NOT_FOR_Q + " " + se.FALLBACK
+    assert d(u"يا كيو، الجو حلو النهارده") == se.FALLBACK                           # addressed, nothing matches: the fallback line
+    assert d(u"في شهر ابريل").startswith(se.NOT_FOR_Q)                                 # the rehearsal's second fragment
+    assert d(u"يا كيو، المرتب").startswith((se.NOT_FOR_Q, se.FRAGMENT, se.FALLBACK))   # one content word with the trigger: no answer
+    assert d(u"").startswith(se.NOT_FOR_Q) or d(u"") == se.FALLBACK
+    assert se.decide_strict(u"", rules, fallback, q, lambda t: True)[0] == se.DROPPED
+    # the scripted door needs 3 content words (or a full match) once the fragment rule is applied
+    assert d(u"تطلب مرتب").startswith((se.NOT_FOR_Q, se.FRAGMENT)) or d(u"تطلب مرتب").startswith("712 Q05")
+
+
+def test_call_spelling_reads_the_call_clip_off_the_transcript():
+    import q_yanshee as q
+    parts = [u"يا كيو،", u"ممكن تعرفنا بنفسك"]
+    assert se.call_spelling(u"يا كيو، ممكن تعرفنا بنفسك", parts, q) == u"يا كيو"
+    assert se.call_spelling(u"يكيوب ممكن تعرفنا بنفسك", parts, q) == u"يكيوب"
+    assert se.call_spelling(u"EQ ممكن تعرفنا بنفسك", parts, q) == u"EQ"
+    assert se.call_spelling(u"ممكن تعرفنا بنفسك", parts, q) == u""
+    assert se.call_spelling(u"ممكن تعرفنا بنفسك يا كيوب", [u"ممكن تعرفنا بنفسك", u"يا كيو"], q) == u"يا كيوب"
+    assert se.call_spelling(u"ممكن تعرفنا بنفسك", [u"ممكن تعرفنا بنفسك"], q) is None
+    assert se.call_spelling(u"روبوت، ممكن تعرفنا بنفسك", [u"روبوت،", u"ممكن تعرفنا بنفسك"], q) == u"روبوت"
+
+
+def test_by_tag_and_call_spellings_summaries():
+    results = [{"tag": "S:<q>", "row_exists": True, "pass": True, "call": None, "n": 1},
+               {"tag": "S:<q>", "row_exists": True, "pass": False, "call": None, "n": 2},
+               {"tag": u"S:يا كيو، <q>", "row_exists": True, "pass": True, "call": u"يا كيو", "n": 3},
+               {"tag": u"S:يا كيو، <q>", "row_exists": False, "pass": False, "call": u"يكيوب", "n": 4},
+               {"tag": "", "row_exists": True, "pass": True, "call": u"يا كيو", "n": 5}]
+    assert se.by_tag(results) == {"S:<q>": (1, 2), u"S:يا كيو، <q>": (1, 1)}
+    assert list(se.call_spellings(results).items()) == [(u"يا كيو", [3, 5]), (u"يكيوب", [4])]
+    out = []
+    se.print_tags(results, log=out.append)
+    assert any("S:<q>" in l and "1 /   2" in l and "FAIL 1" in l for l in out)
+    assert any(u"يكيوب" in l for l in out)
+
+
+def test_run_cases_replays_transcripts_without_audio():
+    import q_yanshee
+    rules, fallback = q_yanshee.load_brain(os.path.join(ROOT, "Q_Brain_Brief_Yanshee_ar.md"))
+    cases = [(u"يا كيو، | مكتبكم فين", u"Where are you?", u"S:يا كيو، <q>"), (u"مكتبكم فين", u"Where are you?", u"S:<q>")]
+    heard = {u"يا كيو، | مكتبكم فين": u"يا كيو، مكتبكم فين", u"مكتبكم فين": u"مكتبكم فين"}
+    a = types.SimpleNamespace(repeat=1, speed=None, noise=None, gate="strict")
+    boom = lambda *x: pytest.fail("no audio in a replay")
+    results = se.run_cases(cases, rules, fallback, boom, boom, a, log=lambda s: None, transcript_of=lambda q, rep: heard[q])
+    assert [r["status"] for r in results] == ["PASS", "FAIL"]            # strict: the bare, unscripted row is "not for Q"
+    assert results[1]["title"].startswith(se.NOT_FOR_Q) and results[0]["call"] == u"يا كيو" and results[0]["tag"] == u"S:يا كيو، <q>"
+    a.gate = "none"
+    results = se.run_cases(cases, rules, fallback, boom, boom, a, log=lambda s: None, transcript_of=lambda q, rep: heard[q])
+    assert [r["status"] for r in results] == ["PASS", "PASS"]
 
 
 def test_run_cases_with_fake_voice_and_recogniser(tmp_path):

@@ -532,6 +532,41 @@ def wait_until(t, stop):
             raise _Stopped()
 
 
+SOUNDS_DIR = os.path.join(os.path.dirname(HERE_DIR), "sounds")   # [[sound:NAME]] -> sounds/NAME.wav (16-bit mono or stereo)
+_sounds = {}
+
+
+def load_sound(name):
+    """sounds/NAME.wav -> (sr, int16 mono pcm), cached; None when there is no such file (a bad name never leaves the folder)."""
+    key = os.path.basename((name or "").strip()).lower()
+    if not key:
+        return None
+    if key not in _sounds:
+        path = os.path.join(SOUNDS_DIR, key + ("" if key.endswith(".wav") else ".wav"))
+        try:
+            from tts_backends import read_wav
+            _sounds[key] = read_wav(path)
+        except Exception:
+            _sounds[key] = None
+    return _sounds[key]
+
+
+def sound_chunks(hub, name, log):
+    """The chunks to play for a [[sound:NAME]] marker: [(sr, pcm)] (one clip, logged and shown on the page as a "sound"
+    event) or [] when sounds/NAME.wav is missing: the marker is noted and ignored, the voice goes on."""
+    clip = load_sound(name)
+    if clip is None:
+        line = "sound marker [[sound:%s]]: no %s; ignored" % (name, os.path.join("sounds", os.path.basename(name) + ".wav"))
+    else:
+        line = "sound: %s (%.1f s)" % (name, len(clip[1]) / float(clip[0]))
+    print("    " + line, flush=True)
+    hub.publish({"type": "sound", "text": line})
+    if log:
+        log.write("    %s\n" % line)
+        log.flush()
+    return [clip] if clip is not None else []
+
+
 def start_marker_gesture(hub, item, i, log):
     """Segment i (1-based) of item carries a [[gesture:CELL]]: start it now, on top of the row's plan (q_gestures.plan; the
     text still to be said paces a "talk"/"look"). The allow-list is honoured here as well as in the layer: a name that is
@@ -595,24 +630,32 @@ def present(hub, tts, log, robot, item):
             fired = gesture is None                              # the gesture starts when the voice reaches this segment
             for pauses, part in q_yanshee.pause_pieces(text):
                 not_before = ends + PAUSE_S * pauses if pauses else 0.0   # ⏸ before this piece: silence first
-                if tts is None:
-                    if not fired:
-                        wait_until(ends, stop)
-                        start_marker_gesture(hub, item, i, log)
-                        fired = True
-                    wait_until(not_before, stop)
-                    ends = max(time.time(), not_before) + READ_S_PER_WORD * len(part.split())
-                    continue
-                for sr, pcm in tts.synth(part):              # synthesised while the previous voice still sounds
-                    if not fired:
-                        wait_until(ends, stop)               # ... then the gesture, at the end of the previous voice
-                        start_marker_gesture(hub, item, i, log)
-                        fired = True
-                    wait_until(not_before, stop)
-                    not_before = 0.0
-                    n_chunks += 1
-                    secs += len(pcm) / sr
-                    ends = play_chunk(hub, robot, rid, sr, pcm, t0, ends)
+                for kind, piece in q_yanshee.sound_pieces(part):     # the words, and [[sound:NAME]] clips between them
+                    if kind == "sound" and tts is not None:
+                        chunks = sound_chunks(hub, piece, log)       # [] when the file is missing (noted, the voice goes on)
+                    elif kind == "sound":
+                        continue                                     # no voice: no sounds either (the slides still turn)
+                    elif tts is None:
+                        if not fired:
+                            wait_until(ends, stop)
+                            start_marker_gesture(hub, item, i, log)
+                            fired = True
+                        wait_until(not_before, stop)
+                        ends = max(time.time(), not_before) + READ_S_PER_WORD * len(piece.split())
+                        not_before = 0.0
+                        continue
+                    else:
+                        chunks = tts.synth(piece)                    # synthesised while the previous voice still sounds
+                    for sr, pcm in chunks:
+                        if not fired:
+                            wait_until(ends, stop)                   # ... then the gesture, at the end of the previous voice
+                            start_marker_gesture(hub, item, i, log)
+                            fired = True
+                        wait_until(not_before, stop)
+                        not_before = 0.0
+                        n_chunks += 1
+                        secs += len(pcm) / sr
+                        ends = play_chunk(hub, robot, rid, sr, pcm, t0, ends)
             if not fired:                                        # a gesture with nothing said after it: at the end of the voice
                 wait_until(ends, stop)
                 start_marker_gesture(hub, item, i, log)
@@ -782,6 +825,9 @@ FALLBACK_EVERY_S = 20.0   # the fallback line ("I don't have that") at most once
 FULL_MATCH = 0.95         # a row score this high is a full match (a keyword phrase covered whole): lets a short sentence or a repeat through
 SHORT_WORDS = {True: 2, False: 3}   # strict mode: fewer content words than this (with / without the trigger word) is a fragment unless a full match
 REPEAT_WORDS = 3          # a repeat is honoured only with the trigger word, a full match and at least this many content words
+SCRIPT_WORDS = 2          # strict mode: a scripted (712) question this long, matched whole, is answered even when the trigger word
+SCRIPT_SCORE = 0.8        # ... and matched at least this well (a mis-heard word in a long scripted question still passes)
+SCRIPT_PREFIX = "712 Q"   # was not heard ("EQ ايه هو المشروع المعماري الناجح" on 6 Dec 2026: Cohere wrote the call as "EQ")
 STOP_COOLDOWN_S = 0.05    # the stop phrase cuts the voice through panic_stop with (nearly) no cooldown, so the acknowledgement can be said
 
 
@@ -819,6 +865,19 @@ def score_of(brain, question, title):
         if t == title:
             return sc
     return 1.0
+
+
+def scripted_question(brain, question):
+    """Strict mode's second door: the sentence (trigger word or not) matches one of the show's scripted rows (title
+    SCRIPT_PREFIX) nearly whole (score >= SCRIPT_SCORE) and has at least SCRIPT_WORDS content words. The 17 questions are long and
+    specific, and tests/test_brain_fragments.py keeps their heads and tails silent, so a mis-heard or missing "يا كيو"
+    does not lose the question. Returns the title or None."""
+    title, _ = brain["best_answer"](question, brain["rules"], brain["fallback"])
+    if not (title or "").startswith(SCRIPT_PREFIX):
+        return None
+    if score_of(brain, question, title) < SCRIPT_SCORE or len(brain["content_words"](question)) < SCRIPT_WORDS:
+        return None
+    return title
 
 
 def gate_reason(hub, brain, a, mode, title, question, addressed, now):
@@ -914,7 +973,12 @@ def on_sentence(hub, brain, a, log, tts, text, ev, attention):
     if mode != "off":                                      # the wake gate
         addressed, question = brain["wake_split"](text)
         known = mode == "lenient" and brain["addressed_enough"](False, question, brain["rules"], brain["fallback"])
-        if not (addressed or known or now < attention["until"]):
+        script = None
+        if mode == "strict" and not addressed and now >= attention["until"]:
+            script = scripted_question(brain, question)
+            if script:
+                print("    strict: %s heard whole without the trigger word, answered" % script, flush=True)
+        if not (addressed or known or script or now < attention["until"]):
             why = "not for Q"
     if brain is not None and why is None:
         if mode != "off" and not question.strip():         # a bare trigger ("يا كيو", "روبوت"): the wake reply opens the window
@@ -1119,6 +1183,10 @@ def main():
     ap.add_argument("--robot-password", default=None, help="ssh password on the robot (default: YANSHEE_PASSWORD or the factory one)")
     ap.add_argument("--robot-volume", type=int, default=100, help="the robot's speaker volume 0-100 at start (default 100 = max; set through its REST API only if it differs; the page has a slider too)")
     ap.add_argument("--robot-tail", type=float, default=0.6, help="seconds the robot's microphone stays muted after Q finishes talking")
+    ap.add_argument("--robot-mic", default="default", metavar="DEVICE", help="where the robot listens: default = its own microphone; an ALSA capture "
+                    "device on the Pi such as plughw:PowerConf for a USB speakerphone plugged into it (not a Bluetooth microphone: see README)")
+    ap.add_argument("--robot-out", default="default", metavar="DEVICE", help="where the robot plays Q's voice: default = its own speakers; anker = the paired "
+                    "Anker PowerConf Bluetooth speaker (pcm.anker on the Pi; set its volume on the speaker or with amixer -D bluealsa)")
     ap.add_argument("--tv", default="auto", help="with --brain: the TV for each answer row's TV column (video/image in tv_media/). auto (default): the last TV used, else the first found on the network (the robot scans in --tv-via robot, this PC otherwise); an IP; part of the TV's name; or off")
     ap.add_argument("--tv-via", default="auto", choices=["auto", "robot", "laptop"], help="who drives the TV: robot (the Yanshee wakes the TV, serves the video and controls it, over its ssh link; needs --robot) or "
                     "laptop (this PC finds the TV at start and serves the files). auto (default): robot with --robot, else laptop")
@@ -1170,7 +1238,7 @@ def main():
     if a.robot:                               # the link object only (its ssh command, shared with the TV layer); connected after the models load
         from robot_audio import RobotAudio
         kw = {k: v for k, v in (("user", a.robot_user), ("password", a.robot_password)) if v}
-        robot = RobotAudio(a.robot, sink=hub.audio.put, tail=a.robot_tail, **kw)
+        robot = RobotAudio(a.robot, sink=hub.audio.put, tail=a.robot_tail, out=a.robot_out, mic=a.robot_mic, **kw)
     hub.tv, hub.tv_state = None, None
     if a.brain and a.tv.lower() != "off":     # boot: the TV layer; everything runs with or without a TV
         sys.path.insert(0, os.path.dirname(HERE_DIR))

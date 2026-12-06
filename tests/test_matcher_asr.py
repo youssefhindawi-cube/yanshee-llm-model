@@ -113,3 +113,72 @@ def test_number_words_become_digits():
 def test_spoken_years_reach_the_rows_with_digits(brain):
     assert title_of(u"القاهرة الفين وخمسين دي ايه", brain) == title_of(u"القاهرة 2050 دي ايه", brain)
     assert title_of(u"القاهرة الفين وخمسين دي ايه", brain).startswith("What is Cairo 2050?")
+
+
+def test_persian_block_letters_and_the_meem_mishearing_reach_q01():
+    """6 Dec 2026 on the real robot: Cohere wrote "يا گيو، أنت مين؟" (Persian gaf) -> 'not for Q' in strict mode, and
+    "ميم كيو." -> fallback. Foreign-block letters fold to Arabic before the trigger patterns; ميم -> مين."""
+    import q_yanshee as q
+    rules, fb = q.load_brain("Q_Brain_Brief_Yanshee_ar.md")
+    for text in (u"يا گيو، أنت مين؟", u"ميم كيو.", u"ياگيو انت مين", u"هاي گيو مين كيو", u"يا کيو، مين کيو؟"):
+        assert q.has_trigger(text), text
+        addressed, rest = q.wake_split(text)
+        assert addressed, text
+        hit = q.best_answer(text, rules, fb)
+        assert hit and "712 Q01" in hit[0], (text, hit)
+    assert q.norm(u"گيو ی ک") == u" كيو ي ك "
+    assert u" مين " in q.norm(u"ميم كيو")
+
+
+def test_live_mishearings_of_the_trigger_and_the_year_6_dec():
+    """Heard on the robot with the Anker over USB (6 Dec 2026), all 'not for Q' or fallback before the fix."""
+    import q_yanshee as q
+    rules, fb = q.load_brain("Q_Brain_Brief_Yanshee_ar.md")
+    cases = ((u"EQ ايه هو المشروع المعماري الناجح؟", "712 Q03"), (u"يكيوب، ايه هو المشروع المعماري الناجح؟", "712 Q03"),
+             (u"يكيوب إيه خطة يكيوب في نهاية 2027؟", "712 Q04"), (u"AQA هي نهاية عشرين سبعة وعشرين", "712 Q04"),
+             (u"يا كيو ايه هو المشروع اللي نجح", "712 Q03"), (u"يكيو مين كيو", "712 Q01"),
+             (u"ABQ هتاخد مكان دكتور أشرف؟", "712 Q06"), (u"ya cube هتاخد مكان دكتور أشرف", "712 Q06"),
+             (u"يوتيوب، هتتخرج في إبريل 27؟", "712 Q07"), (u"يو، بتركب التطور ازاي؟", "712 Q08"),
+             (u"يوتيوب إحنا بنحتفل بإنجازات الفريق، هتقولنا إيه؟", "712 Q17"),
+             (u"U بتواكب التطور إزاي؟", "712 Q08"), (u"يو، مين كيو", "712 Q01"))
+    assert q.wake_split(u"الـ Q") == (True, "")          # a bare call with the article: the wake reply, not the fallback
+    assert q.wake_split(u"يا كيو") == (True, "")
+    for text, want in cases:
+        addressed, rest = q.wake_split(text)
+        assert addressed, text
+        hit = q.best_answer(rest, rules, fb)
+        assert hit and want in hit[0], (text, hit)
+    assert q.norm(u"عشرين سبعة وعشرين") == u" 2027 " and q.norm(u"عشرين") == u" 20 "
+    assert q.norm(u"عشرين خمسه") == u" 20 5 "
+    # the company's name alone is still not a trigger
+    for text in (u"كيوب في نهاية 2027 هتبقى فين", u"يقول ايه", u"كيوب كونسلتنتس"):
+        assert not q.has_trigger(text), text
+
+
+def test_call_word_spellings_from_the_spoken_bench_6_dec():
+    """tools/spoken_eval.py --gate strict on tools/cases_712_calls.tsv (VoiceTut Hassan/Hanan through Cohere, 6 Dec 2026): what
+    the recogniser wrote where "يا كيو" / "كيو،" / "يا كيوب" was said. Each is a trigger; the negatives below stay silent."""
+    import q_yanshee as q
+    rules, fb = q.load_brain("Q_Brain_Brief_Yanshee_ar.md")
+    cases = ((u"آآآآ كايو، ممكن تعرفنا بنفسك وتقولنا إنت مين؟", "712 Q01"),      # "يا" became a hesitation, كيو -> كايو
+             (u"كايو، انت مين؟", "712 Q01"), (u"مين كيو يا كايو", "712 Q01"), (u"انت مين يا كايو", "712 Q01"),
+             (u"أأأ... كايو، هل إنت جاي علشان تحل محل المعماريين والمهندسين في كيوب؟", "712 Q02"),
+             (u"كيف؟ إنت مين؟", "712 Q01"),                                        # "كيو،" heard as "كيف؟" (the comma's intonation)
+             (u"كيف، مين أنت؟", "712 Q01"), (u"كي تحل محل المهندسين", "712 Q02"),       # "كيو،" heard as a bare "كي"
+             (u"كيو تيوب في نهاية 2027", "712 Q04"),                              # "كيو، كيوب" heard as "كيو تيوب"
+             (u"يكيوب... آه... إنت... مين؟", "712 Q01"), (u"يكيوب آه تحل محل المعماريين", "712 Q02"),
+             (u"كيو مين q", "712 Q01"), (u"روبوت مين Q", "712 Q01"))
+    for text, want in cases:
+        assert q.has_trigger(text), text
+        addressed, rest = q.wake_split(text)
+        assert addressed, text
+        hit = q.best_answer(rest if rest else text, rules, fb)
+        assert hit and want in hit[0], (text, hit)
+    assert q.wake_split(u"يا كايو") == (True, "") and q.wake_split(u"كايو") == (True, "")
+    assert q.norm(u"مين كايو") == q.norm(u"مين كيو")
+    # not triggers: the company, the city, the weekday, other vocatives, the English queue, "كيف" inside a sentence
+    for text in (u"كيوب كونسلتنتس", u"كيوب في نهاية 2027 هتبقى فين", u"يوم الخميس", u"القاهرة", u"روبوتات كتير",
+                 "the queue is long", u"يا كابتن", u"يا كمان", u"كيوب بتعمل ايه", u"كيف حالك", u"كيف تحل محل المعماريين",
+                 u"الحكايات دي", u"عرفنا كيف نعمل", u"كيوب كي تكبر", u"لكي"):
+        assert not q.has_trigger(text), text
+        assert q.wake_split(text) == (False, text), text

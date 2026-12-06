@@ -27,7 +27,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from q_yanshee import for_speech  # noqa: E402  the same cleaning the robot-side script uses
+from q_yanshee import for_speech, emotion_tags  # noqa: E402  the same cleaning the robot-side script uses
 
 sys.path.insert(0, HERE)
 from cloud_asr import _env  # noqa: E402  (reads llm_model/.env too)
@@ -241,16 +241,21 @@ class VoiceTutTTS:
 
 class ElevenLabsTTS:
     """ElevenLabs (cloud): the streaming endpoint, 24 kHz PCM back. Voice = a name from the account's voices (premade
-    ones on the free plan; library voices such as the Egyptian Haytham/Masry/Hazem once added on a paid plan) or a
-    voice_id. Model: eleven_v3 (default), eleven_turbo_v2_5, eleven_flash_v2_5, eleven_multilingual_v2 via
-    'elevenlabs:Voice@model'. Sentence by sentence with one request prefetched (see MunsitTTS.sentences)."""
+    ones on the free plan; library voices such as the Egyptian Haytham/Masry/Hazem on a paid plan) or a voice_id.
+    Model: eleven_v4 (default: the expressive one, emotions through audio tags), eleven_v4_turbo, eleven_v3,
+    eleven_flash_v2_5, eleven_multilingual_v2 via 'elevenlabs:Voice@model'. Sentence by sentence with one request
+    prefetched (see MunsitTTS.sentences). Expressive (EXPRESSIVE: v3/v4): '!' and '?' are kept for the delivery and
+    [[emotion:excited]] markers in an answer become audio tags ([excited], [laughs], [whispers], [sighs] ...)."""
     BASE = "https://api.elevenlabs.io/v1"
-    MODEL = "eleven_v3"
-    LANGUAGE = "ar"      # passed to the v2.5 models; v3 detects the language itself
-    # The ceremony delivery (director's notes: calm, confident, warm, not robotic): steadier than the default 0.5,
-    # close to the voice, a little style, speaker boost, slightly slower than normal (speed 0.7-1.2 per the docs).
-    # ELEVENLABS_VOICE_SETTINGS='{"stability": 0.5, "speed": 1.0}' (JSON) overrides any key; 'null' sends none.
+    MODEL = "eleven_v4"
+    LANGUAGE = "ar"      # passed to the v2.5 models; v3/v4 detect the language themselves
+    # The ceremony delivery (director's notes: confident, warm, alive, not robotic). Eleven v4 takes only stability and
+    # similarity_boost: stability 0.35 = expressive (0.3 "drama", 0.4 "conversational" in the docs), close to the voice.
+    # v2/v3: steadier, a little style, speaker boost, slightly slower (speed 0.7-1.2 per the docs).
+    # ELEVENLABS_VOICE_SETTINGS='{"stability": 0.5}' (JSON) overrides any key; 'null' sends none.
     VOICE_SETTINGS = {"stability": 0.6, "similarity_boost": 0.8, "style": 0.25, "use_speaker_boost": True, "speed": 0.95}
+    VOICE_SETTINGS_V4 = {"stability": 0.35, "similarity_boost": 0.8}
+    V4_KEYS = ("stability", "similarity_boost", "clone_strength")
 
     def __init__(self, voice="George", model=None, voice_settings=None):
         self.key = _env("ELEVENLABS_API_KEY")
@@ -259,8 +264,10 @@ class ElevenLabsTTS:
         if "@" in voice:
             voice, model = voice.split("@", 1)
         self.model = model or self.MODEL
+        self.expressive = "v3" in self.model or "v4" in self.model
         if voice_settings is None:
-            voice_settings = voice_settings_from_env("ELEVENLABS_VOICE_SETTINGS", self.VOICE_SETTINGS)
+            voice_settings = voice_settings_from_env("ELEVENLABS_VOICE_SETTINGS",
+                                                     self.VOICE_SETTINGS_V4 if "v4" in self.model else self.VOICE_SETTINGS)
         self.voice_settings = self.settings_for_model(voice_settings, self.model)
         self.voices = self.list_voices()
         hit = [v for v in self.voices if v.get("voice_id") == voice] or \
@@ -293,13 +300,16 @@ class ElevenLabsTTS:
                 for item in f.result():
                     yield item
 
-    @staticmethod
-    def settings_for_model(settings, model):
-        """Eleven v3 exposes stability as three steps only (Creative 0.0 / Natural 0.5 / Robust 1.0): snap to the
-        nearest; other models take any value in 0..1. Speed is clamped to the documented 0.7..1.2."""
+    @classmethod
+    def settings_for_model(cls, settings, model):
+        """Eleven v4 takes only stability, similarity_boost (and clone_strength): the other keys are dropped. Eleven v3
+        exposes stability as three steps only (Creative 0.0 / Natural 0.5 / Robust 1.0): snap to the nearest; other
+        models take any value in 0..1. Speed is clamped to the documented 0.7..1.2."""
         if settings is None:
             return None
         out = dict(settings)
+        if "v4" in model:
+            out = dict((k, v) for k, v in out.items() if k in cls.V4_KEYS)
         if "stability" in out and "v3" in model:
             out["stability"] = min((0.0, 0.5, 1.0), key=lambda x: abs(x - float(out["stability"])))
         if "speed" in out:
@@ -344,7 +354,8 @@ class Spoken(object):
         return getattr(self.engine, name)
 
     def synth(self, text):
-        return self.engine.synth(for_speech(text))
+        expressive = bool(getattr(self.engine, "expressive", False))
+        return self.engine.synth(for_speech(emotion_tags(text, expressive), expressive))
 
 
 def make_tts(spec, device=None, steps=32):

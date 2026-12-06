@@ -521,3 +521,34 @@ def test_gesture_layer_refuses_a_marker_without_a_robot_call():
     assert g.act("Vision · الرؤية", "x", marker="walk") == "gesture marker [[gesture:walk]] refused: not an upper-body motion; ignored"
     assert not g.busy() and g.current is None and lines == [] and g.stats["sent"] == 0
     assert q_gestures.Gestures().act("Vision · الرؤية", "x", marker="walk") is None   # off: a no-op as every other call
+
+
+def test_sound_markers_stay_in_the_text_and_are_split_out_for_the_voice():
+    """[[sound:NAME]] is a marker for the voice stream: has_markers sees it, strip_markers drops it, split_segments keeps
+    it inside the segment's text (it is not a gesture), sound_pieces() takes it apart for present()."""
+    ans = u"مريم! [[gesture:clap]] [[sound:applause]] ⏸ شكراً"
+    assert q.has_markers(u"اسم [[sound:applause]]") and not q.has_markers(u"اسم")
+    assert q.strip_markers(ans) == u"مريم! شكراً"          # "!" already ends the piece: no comma for the ⏸
+    assert q.split_segments(ans) == [(None, None, u"مريم!"), (None, "clap", u"[[sound:applause]] ⏸ شكراً")]
+    assert q.pause_pieces(u"[[sound:applause]] ⏸ شكراً") == [(0, u"[[sound:applause]]"), (1, u"شكراً")]
+    assert q.sound_pieces(u"[[sound:applause]]") == [("sound", "applause")]
+    assert q.sound_pieces(u"قبل [[sound: Applause ]] بعد") == [("say", u"قبل"), ("sound", "Applause"), ("say", u"بعد")]
+    assert q.sound_pieces(u"كلام بس") == [("say", u"كلام بس")] and q.sound_pieces("") == []
+    assert web.load_sound("applause") is not None and web.load_sound("applause")[1].dtype == np.int16
+    assert web.load_sound("no_such_clip") is None and web.load_sound("../q_yanshee.py") is None and web.load_sound("") is None
+    assert os.path.isfile(os.path.join(ROOT, "sounds", "applause.wav"))
+
+
+def test_sound_marker_plays_the_clip_in_the_voice_stream(tmp_path, monkeypatch):
+    """An answer "name [[gesture:clap]] [[sound:applause]]": the name is voiced, the gesture starts when it ends, the clip
+    is the next audio chunk (4.5 s, a "sound" event), a missing clip is noted and skipped; the busy gate covers the clip."""
+    ans = u"مريم! [[gesture:wave both]] [[sound:applause]] [[sound:no_such_clip]] ⏸ شكراً"
+    hub, tts, order, hear, log = make_pipeline(tmp_path, monkeypatch, answer=ans)
+    hear(u"احكيلي عن مشروع الاسكندرية")
+    assert until(lambda: hub.presentation is None and ("say", u"شكراً") in order, 10.0), order
+    audio = hub.of("audio")
+    assert [e["audio_s"] for e in audio] == [0.1, 4.5, 0.1]
+    assert audio[1]["t"] >= audio[0]["t"] + 0.1 - 0.05 and audio[2]["t"] >= audio[1]["t"] + 4.5 + 0.3 - 0.1
+    sounds = [e["text"] for e in hub.of("sound")]
+    assert sounds == ["sound: applause (4.5 s)", "sound marker [[sound:no_such_clip]]: no sounds/no_such_clip.wav; ignored"]
+    assert any(c[0] == "marker" and c[1] == "wave both" for c in hub.gestures.calls)

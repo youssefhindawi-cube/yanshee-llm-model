@@ -201,7 +201,8 @@ def row(rules, tag):
 
 
 def spoken_text(answer):
-    """The answer without its gesture markers and pauses, spaces collapsed: what the script printed."""
+    """The answer without its gesture, slide and emotion markers and pauses, spaces collapsed: what the script printed."""
+    answer = q.EMOTION.sub(" ", answer) if hasattr(q, "EMOTION") else answer
     t = PAUSE.join(GESTURE.sub(" ", q.SLIDE.sub(" ", answer) if hasattr(q, "SLIDE") else re.sub(r"\[\[\s*slide\s*:[^\]]*\]\]", " ", answer)).split(PAUSE))
     t = t.replace(PAUSE, " ")
     t = re.sub(u"[ \\t]+", " ", t)

@@ -100,7 +100,7 @@ def test_bare_trigger_words_arabic_and_latin():
         assert q.wake_split(s) == (True, ""), s
     for s in (u"هي كيو", u"هيكيو", u"هاي كيو", u"هاي كيوب", "hello robot", "hello q"):   # a greeting with the trigger keeps the greeting
         assert q.wake_split(s)[0] and q.wake_split(s)[1] in (u"هاي", "hello"), s
-    for s in (u"ايه الإمكانيات", u"يا كابتن", u"يا كمان", u"كيوب بتعمل ايه", u"القاهرة", u"روبوتات كتير", "the queue is long", "iq test",
+    for s in (u"ايه الإمكانيات", u"يا كابتن", u"يا كمان", u"كيوب بتعمل ايه", u"القاهرة", u"روبوتات كتير", "the queue is long",
               "robotics", u"في شهر ابريل", u"ما كنتش عايزك تتخرج في الجامعة"):
         assert not q.has_trigger(s), s
         assert q.wake_split(s) == (False, s), s
@@ -455,3 +455,40 @@ def test_worker_survives_a_recogniser_error(monkeypatch, capsys):
     assert "recogniser error: RuntimeError: CUDA out of memory" in status
     out = capsys.readouterr()
     assert "Traceback" in out.err and "CUDA out of memory" in out.err and "recogniser error" in out.out
+
+
+def test_strict_answers_a_whole_scripted_question_without_the_trigger(tmp_path, clock, monkeypatch):
+    """6 Dec 2026: Cohere wrote the call as "EQ" and "AQA"; strict mode must not lose a whole scripted question for it.
+    The 712 rows live in the real Arabic brain, so this test swaps it in."""
+    real = open(os.path.join(ROOT, "Q_Brain_Brief_Yanshee_ar.md"), encoding="utf-8").read()
+    monkeypatch.setattr(sys.modules[__name__], "BRAIN", real)
+    strict = make(tmp_path)
+    ev = strict.hear(u"ايه هو المشروع المعماري الناجح")
+    assert ev["ignored"] is False and strict.replies()[-1][0].startswith("712 Q03")
+    strict.hub.presentation = None                                       # the presentation (gesture markers) ended; no TTS here
+    clock.tick(400)
+    assert strict.hear(u"المشروع الناجح ده")["ignored"] is True          # a fragment: not a whole scripted question
+    assert strict.hear(u"الجو حلو النهارده")["ignored"] is True
+    clock.tick(400)
+    ev = strict.hear(u"AQA هي نهاية عشرين سبعة وعشرين")
+    assert ev["ignored"] is False and strict.replies()[-1][0].startswith("712 Q04")
+
+
+def test_scripted_door_stays_shut_for_hall_chatter_and_fragments():
+    """The strict-mode door for a whole scripted question (scripted_question) must not open for the hall sentences and
+    the heads/tails of the 17 questions that tests/test_brain_fragments.py keeps silent, nor for an MC intro."""
+    import importlib
+    frag = importlib.import_module("test_brain_fragments")
+    brain = web.load_q_brain(os.path.join(ROOT, "Q_Brain_Brief_Yanshee_ar.md"))
+    opened = []
+    for text in list(frag.HALL) + [u"النهارده بنحتفل بإنجازات فريق كيوب", u"قبل توزيع الجوائز عايزين نشكر الفريق",
+                                   u"المشروع الناجح ده", u"في شهر ابريل"]:
+        title = web.scripted_question(brain, text)
+        if title:
+            opened.append((text, title))
+    assert opened == [], opened
+    # and it opens for the questions themselves, with or without a mis-heard word
+    for text in (u"ايه هو المشروع المعماري الناجح", u"هتاخد مكان دكتور أشرف", u"بتركب التطور ازاي", u"هتتخرج في ابريل 2027",
+                 u"شايف كيوب في نهاية 2027 هتكون فين", u"ايه اصعب حاجة اتعلمتها",
+                 u"ما كنتش عايزك تتخرج في الجامعة"):      # Dr Ashraf's lead-in to Q07: the same answer a few seconds early,
+        assert web.scripted_question(brain, text), text   # and the question itself then lands in the busy gate (no double)

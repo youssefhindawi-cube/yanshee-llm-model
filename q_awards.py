@@ -49,7 +49,8 @@ REVEAL_S = 2.5          # the photo is revealed this long after the clip starts 
 REVEAL_PAUSES = 1       # ⏸ between the award/prize/studio words and the name: tune at rehearsal with the "name ... after the cast" log line
 ARM_ROW = "712 Q17"     # the ceremony arms itself when this row's answer has been spoken (--awards-auto-arm)
 DOUBLE_ESC_S = 3.0      # Esc twice within this leaves the ceremony
-CLAP = "clap"           # the gesture at the name; "wave both" when the layer refuses it (an older q_gestures.py)
+CLAP = "clap"           # the gesture after the name (both arms, q_gestures.CLAP_*); "wave both" when the layer refuses it (an older q_gestures.py)
+APPLAUSE = "applause"   # the sound after the name: [[sound:applause]] = sounds/applause.wav through Q's own speaker (with the clap)
 CLAP_FALLBACK = "wave both"
 
 TRIGGERS = (u"يلا نكرم الفريق", u"نكرم الفريق", u"نبدأ التكريم", u"نبدأ توزيع الجوائز", u"يلا نوزع الجوائز", u"نوزع الجوائز",
@@ -75,7 +76,7 @@ TIER_WORDS = {"certificate": (u"الشهادات", u"شهادات التقدير
               "big_trophy": (u"الكؤوس", u"كؤوس", "big trophies", "the big trophies", "the cups"),
               "stage": (u"جوائز المسرح", u"اللي هيتعلن على المسرح", "announced on stage", "the stage awards")}
 
-STUDIO_AR = {"cds": u"استوديو التصميم", "cts": u"الاستوديو التقني", "opet": u"أوبت", "management": u"الإدارة",
+STUDIO_AR = {"cds": u"استوديو التصميم", "cts": u"الاستوديو التقني", "opet": u"أوبت", "management": u"الإدارة", "finance": u"قسم المالية",
              "all departments": u"على مستوى الشركة كلها", "all": u"على مستوى الشركة كلها", "company": u"على مستوى الشركة كلها"}
 CATEGORY_AR = {"individual": u"للأفراد", "managers": u"للمديرين", "best department achievement": u"لأفضل إنجاز قسم",
                "best department film": u"لأفضل فيلم قسم"}
@@ -267,8 +268,8 @@ def tier_header(tier, first=False):
 def compose(r, data, prev_award=None, first=False, pauses=REVEAL_PAUSES, prev_tier=None):
     """The answer (with markers) for recipient r: when the prize tier differs from prev_tier (a tier id, None at the start;
     only with a file that has tiers) a line on the tier's card first; when the award differs from prev_award (an award id)
-    a header on the award's card; then the clip, the award, prize and studio words, REVEAL_PAUSES of silence, the clap and
-    the name, and the note if any. A tbd row (the winner is announced on stage) shows its suspense clip (awards/51_tbd_*.mp4;
+    a header on the award's card; then the clip, the award, prize and studio words, REVEAL_PAUSES of silence, the name (and its
+    note), then the clap with the applause ([[gesture:clap]] [[sound:applause]]: both arms, the clip from Q's speaker). A tbd row (the winner is announced on stage) shows its suspense clip (awards/51_tbd_*.mp4;
     after the card when the award changed) and says so; without a clip the card stays."""
     award = data["by_id"][r["award"]]
     award_ar = award.get("ar") or award.get("en") or award["id"]
@@ -290,11 +291,12 @@ def compose(r, data, prev_award=None, first=False, pauses=REVEAL_PAUSES, prev_ti
             slide = (u"[[slide:%s]] " % card) if card and not changed else (u"⏸ " if changed else "")
         parts.append(u"%s%s… %s %s" % (slide, award_prize, q.PAUSE * pauses, TBD_LINE))
     else:
-        line = u"[[slide:%s]] %s، من %s: %s [[gesture:%s]] %s!" % (r.get("clip") or "", award_prize, studio_phrase(r.get("studio")),
-                                                                 q.PAUSE * pauses, clap_cell(), (r.get("name_ar") or r.get("name_en") or "").strip())
+        line = u"[[slide:%s]] %s، من %s: %s %s!" % (r.get("clip") or "", award_prize, studio_phrase(r.get("studio")),
+                                                    q.PAUSE * pauses, (r.get("name_ar") or r.get("name_en") or "").strip())
         note = (r.get("note_ar") or "").strip()
         if note:
             line += u" %s %s" % (q.PAUSE, note)
+        line += u" [[gesture:%s]] [[sound:%s]]" % (clap_cell(), APPLAUSE)    # after the name (and its note): the clap with the applause
         parts.append(line)
     return " ".join(parts)
 
@@ -633,11 +635,9 @@ class Ceremony(object):
         if self.state in ("off", "armed", "done") and is_trigger(text):
             if self.speaking():
                 return False                                       # the busy gate logs it
-            addressed, _ = _strip_wake(text)
-            # TODO(wake gate): the strict-mode rule is copied from live_arabic_web.on_sentence (trigger word, or the
-            # attention window); use the helper the wake-gate work exposes once it exists.
-            if self.wake_mode == "strict" and not (addressed or (attention is not None and time.monotonic() < attention.get("until", 0.0))):
-                return False                                       # "not for Q", as the wake gate says
+            # The trigger phrases are the MC's cue ("يلا بينا نوزع الجوائز", "نكرم الفريق", ...): specific, multi-word,
+            # awards-only (is_trigger refuses questions and NOT_TRIGGER sentences), so in strict wake mode too they start
+            # the ceremony WITHOUT the wake word (6 Dec 2026: "يلا بينا نوزع الجوائز" was dropped as "not for Q" on stage).
             self.start("voice: %s" % text)
             return self._took(text, ev, "ceremony started")
         return False
@@ -712,8 +712,8 @@ class Ceremony(object):
                     self._call(cmd[1], "queued")
 
     def _timing(self, ev):
-        """From the hub's events: the cast (the "presentation" event of the clip), the clap marker (the "gesture" event of
-        that segment) and the first audio after it (the name) -> one log line per call."""
+        """From the hub's events: the cast (the "presentation" event of the clip), the first audio after it (the name)
+        and the clap marker (the "gesture" event after the name) -> one log line per call, when the clap is seen."""
         rid = ev.get("id")
         call = self.calls.get(rid) if rid is not None else None
         if call is None:
@@ -721,10 +721,10 @@ class Ceremony(object):
         kind = ev.get("type")
         if kind == "presentation" and ev.get("state") == "playing" and ev.get("slide") and not str(ev.get("slide")).startswith(("awards/card", "awards/tier")):
             call["cast"] = time.time()
-        elif kind == "gesture" and call["cast"] is not None and call["clap"] is None and "(marker)" in (ev.get("text") or ""):
-            call["clap"] = time.time()
-        elif kind == "audio" and call["cast"] is not None and call["clap"] is not None and call["name"] is None:
+        elif kind == "audio" and call["cast"] is not None and call["name"] is None:
             call["name"] = time.time()
+        elif kind == "gesture" and call["cast"] is not None and call["name"] is not None and call["clap"] is None and "(marker)" in (ev.get("text") or ""):
+            call["clap"] = time.time()
             gap = call["name"] - call["cast"]
             self.note("call %s: name sent %.1f s after the cast (clap %.1f s; the clip reveals at %.1f s; REVEAL_PAUSES = %d, PAUSE_S = %.1f%s)" % (
                 call["order"], gap, call["clap"] - call["cast"], REVEAL_S, REVEAL_PAUSES, q.PAUSE_S,
