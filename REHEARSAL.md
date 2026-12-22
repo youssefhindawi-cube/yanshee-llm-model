@@ -1,7 +1,22 @@
 # Q at 712 | The Cube Forum — what was built, and the rehearsal checklist
 
-Show: Monday 7 Dec 2026. Everything below is committed (`b32c540`, `84b2fba`) and unit-tested (1150 tests);
-the items marked **HW** have never run on the real robot or a TV and are what this rehearsal is for.
+Show: Monday 7 Dec 2026. Everything below is committed (last `6351637`, pushed) and unit-tested; the items marked **HW**
+have never run on the real robot or a TV and are what this rehearsal is for. The interactive copy of this checklist (verdicts
+saved in the browser) is the "Q Rehearsal Checklist" artifact; the MC's cue sheet is the "712 Cue Sheet" artifact.
+
+## 0. Added on 7 Dec (after the first rehearsal)
+
+| Area | What changed |
+|---|---|
+| Voice | ElevenLabs Eleven v4, voice Haytham (`--speak elevenlabs:Haytham`, key in `.env`); Hassan stays the offline fallback. Every 712 answer carries delivery markers (2-4 `[[emotion:...]]` tags, `⏸` beats before punchlines, a few more gestures); the words are the director's script verbatim (the test compares words, not punctuation). Rotate the key after the show. |
+| TV | With `--robot` the Yanshee wakes the meeting-room TV (192.168.89.46, paired 7 Dec with its own token) and serves the clips: `--tv "meeting room" --tv-off-after 3600`. Wake takes 15-25 s: wake it a few minutes before the first slide (`ssh pi@IP python3 q_tv.py --wake 192.168.89.46`). The real Cube logo on welcome/identity/finale. |
+| Pictures | The director's pictures on the TV for Q02, Q03, Q06, Q07, Q09, Q13 and the team portrait for Q16 (`tv_media/dialogue/`); Q17 keeps the Cube finale (the team-photo slide was tried and dropped). |
+| Awards | 61 people + 2 stage = 63 calls: Site, Admin and IT (Rising Line Award certificates) added. The start cue needs no call word and accepts the recogniser's spellings of الجوايز ("الجايز", "الجواز") and more MC phrasings (نبدأ التوزيع, نعلن الفايزين, نسلم الجوائز, نبدأ تكريم الفريق). |
+| Gate | The scripted door: a whole 712 question is answered without the call word, including "عرفنا بنفسك" and "أنت عندك كام سنة". A scripted question matched at 0.8 keeps its answer over a guard word ("كيوب" heard as "كيو كود" had sent Q10 to the prices hand-off). |
+| Alexandria | Call word required (by design). 275 spoken cases: "يا كيو، …" / "روبوت، …" / "… يا كيو" land 55/55; bare "كيو،" and "يا كيوب" are dropped by the recogniser half the time. Spellings folded in (`.agent_progress/alex_pass.md`). |
+| Transfer | Nothing by hand: the show command copies `q_tv.py` and the changed `tv_media/` files to the Pi at start (md5). First start today: ~120 MB, 1-2 min on 2.4 GHz, robot near the access point. Brain, voice and sounds stream from the laptop. |
+| Network | 7 Dec the office router gave the robot no IPv4 lease (dhcpcd: solicited, no offer, fell back to 169.254.133.10); it was reachable only over IPv6 link-local (`ssh pi@fe80::46d4:2eca:22be:f582%wlo1`). Recovery, lasts until the robot reboots: `ssh pi@fe80::46d4:2eca:22be:f582%wlo1 "sudo ip addr add 192.168.89.49/23 dev wlan0 && sudo ip route replace default via 192.168.88.1 dev wlan0"`, then `ping 192.168.89.49` and `curl http://192.168.89.49:9090/v1/devices/versions` from the laptop. Find the robot when it has no IPv4: `avahi-resolve -6 -n raspberrypi.local`. Ask IT for a DHCP reservation for b8:27:eb:20:d3:af after the show. |
+
 
 ## 1. What was added (5–6 Dec)
 
@@ -20,14 +35,17 @@ the items marked **HW** have never run on the real robot or a TV and are what th
 
 ```bash
 cd ~/Downloads/humanoid_robot/llm_model
-arp -a | grep -i b8:27:eb:20:d3:af                       # the robot's IP today (192.168.89.49 last time)
+arp -a | grep -i b8:27:eb:20:d3:af                       # the robot's IP today (192.168.89.49 on 7 Dec); works once it has answered a ping
+sudo arp-scan --localnet | grep -i b8:27:eb                # the sure way: every Raspberry Pi on the LAN (the robot is the only one)
+ping -c 2 192.168.89.49 && curl -s http://192.168.89.49:9090/v1/devices/versions   # the robot answers and its REST API is up
 python3 asr/robot_audio.py 192.168.89.49 --latency       # beep through the robot, timed on its own mic
 python3 asr/robot_audio.py 192.168.89.49 --volume 70
 python3 asr/robot_audio.py 192.168.89.49 --out anker --play asr/tts_samples/voicetut_Hassan.wav   # the Anker speaker (paired 6 Dec)
 python3 q_tv.py --scan                                   # the TVs on the network
-# the show
-python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan --robot 192.168.89.49 --wake strict --panic-key esc
-# same, voice through the Anker PowerConf speaker (robot mic still listens): add  --robot-out anker
+# the show (7 Dec): Haytham, robot mic, voice through the Anker, TV on the robot, TV on for an hour of idle
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak elevenlabs:Haytham --robot 192.168.89.49 --wake strict --panic-key esc --robot-out anker --tv "meeting room" --tv-off-after 3600
+# without the Anker: drop --robot-out anker; offline voice: --speak voicetut:Hassan
+ssh pi@192.168.89.49 "python3 q_tv.py --wake --tv 192.168.89.46"     # wake the TV from the robot a few minutes before the first slide
 # awards only, armed at recipient N
 python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak voicetut:Hassan --robot 192.168.89.49 --wake strict --awards-start 1
 # first clap, robot held (checklist in .agent_progress/clap.md)
@@ -48,13 +66,13 @@ Mark each PASS / FAIL and note what happened. "Log" = the terminal running live_
 | A3 | `robot_audio.py --volume 70` | volume set; adjust for the hall later |
 | A3b | Anker on; `robot_audio.py --out anker --play asr/tts_samples/voicetut_Hassan.wav` | Q's voice from the Anker, no stutter; then run the show with `--robot-out anker` and watch for stutter during a long answer (Wi-Fi + Bluetooth share the Pi's antenna) |
 | A4 | `q_tv.py --scan` | the hall TV listed (note its IP/label) |
-| A5 | Start the show command; open the page | log shows the brain rows, the TV, "panic key: esc" with NO "WARNING: no panic key"; awards "loaded 52" |
+| A5 | Start the show command; open the page | log shows the brain rows, the TV, "panic key: esc" with NO "WARNING: no panic key"; awards "loaded 63" |
 | A6 | Press Start on the page | level meter moves when you speak near the robot |
 
 ### S. Anker PowerConf speaker (paired with the robot 6 Dec; `--robot-out anker`)
 | # | Do | Expect |
 |---|---|---|
-| S1 | Switch the Anker on near the robot, wait 10 s | `ssh pi@IP "bluetoothctl info F4:9D:8A:5D:18:6D"` shows Connected: yes (trusted, no pairing mode needed) |
+| S1 | Switch the Anker on near the robot, wait 10 s | `ssh pi@IP 'printf "info F4:9D:8A:5D:18:6D\nquit\n" | bluetoothctl'` shows Connected: yes (the Pi's bluez 5.43 ignores command arguments and waits on stdin, so pipe the commands) (trusted, no pairing mode needed) |
 | S2 | `robot_audio.py IP --out anker --play asr/tts_samples/voicetut_Hassan.wav` | Q's voice from the Anker, clean for the full 10 s |
 | S3 | Show with `--robot-out anker`; ask C01 | answer from the Anker, robot speakers silent |
 | S4 | Ask C17 (longest answer + 75 s TV clip) **HW** | no stutter for the whole answer; if it stutters move the speaker 1 m from the robot, then fall back to the robot speakers |
