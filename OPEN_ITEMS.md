@@ -1,88 +1,101 @@
 # Q robot — open items (22 Dec 2026)
 
-Short form for the project plan. One line per item; **show** = found live on 7 Dec at 712 | The Cube Forum, worked around by hand.
-Details: REHEARSAL.md (show), the *Yanshee Hardware Test Plan* page (hardware rows, measured results, parked items).
+Plain-language list for the project plan. One line per item. **show** = a problem we hit live on 7 Dec at 712 | The Cube Forum
+and only patched by hand on the day. Technical details live in REHEARSAL.md and the *Yanshee Hardware Test Plan* page.
 
-## A. Show pipeline (llm_model)
+## A. The show setup
 
-- [ ] **R1 show** Network plan for the next event (section N below): own router, DHCP reservation, static fallback, pre-show checks
-- [ ] **R2** `--robot auto`: find the robot by mDNS/MAC (IPv4, then IPv6) instead of a typed IP
-- [ ] **R3 show** Robot clock: NTP from the office, or set from the laptop at start
-- [ ] **R4 show** Robot Wi-Fi load: USB PowerConf instead of Bluetooth, TV served from the laptop, media copied the day before (part of N)
-- [ ] **R5** Old Pi stack (Raspbian 9, bluez 5.43): piped `bluetoothctl` only, no Bluetooth mic; no upgrade without a spare SD image
-- [ ] **A1** Anker connected? self-test at start, fall back to the robot's speakers with a warning
-- [ ] **A2 show** Loud room: USB PowerConf as mic (`--robot-mic plughw:PowerConf`), MC within 0.5 m, higher threshold
-- [ ] **A3** USB PowerConf test on the robot, in a room (never done in front of the pipeline): Anker on the Pi's USB, Bluetooth off, `--robot-mic plughw:PowerConf --robot-out plughw:PowerConf`; check card PowerConf in `arecord -l`, first-word lag, no echo of Q's own voice, call word from 2 m and 5 m in room noise, the MUTE button (red LED kills the mic silently), zeros when nobody speaks do not stall the recogniser; compare with the robot's own mic; result → REHEARSAL.md and the show command
-- [ ] **T1 show** Confirm the robot's pairing with the Dr's meeting room TV (192.168.89.149); file tokens by TV MAC
-- [ ] **T2** Pre-wake the TV at start (`--tv-prewake`) so the first slide is on time
-- [ ] **T3** Office has two identical TVs: label always explicit, never `--tv auto`
-- [ ] **D1** Rerun the spoken bench after the 7 Dec matcher changes (`tools/spoken_eval.py`, ≥ 95.6 %)
-- [ ] **D2** MC brief: Alexandria cues need "يا كيو" (bare "كيو" dropped 36/55)
-- [ ] **D3** Keep the MC script off "قبل توزيع الجوائز" / "بنحتفل بإنجازات فريق كيوب" (self-answering)
-- [ ] **D6** Q15 fired twice unasked on 7 Dec (17:51, 17:53) and was cut both times: find the phrase, narrow its keywords, rerun the bench
-- [ ] **H5** Always run the show with `--log debrief/<date>.log` (7 Dec left no transcript; the ElevenLabs history was the only record)
-- [ ] **D4** Gestures vs voice on the real robot: marker timing, bow/Hug/Victory/scared, first real clap, 50-clap heat
-- [x] **D5** Debrief of 7 Dec (section C below, from the ElevenLabs history; no terminal log was written)
-- [ ] **W1** Director: Arabic names (ميريل، عبدول، آلاء), tier order, two stage awards; then `build_awards_media.py --data-only`
-- [ ] **W2** Re-time `REVEAL_PAUSES` with the real clip and applause
-- [ ] **W3** Generate the ceremony-order Excel from `awards.json` (`--xlsx`) instead of by hand
-- [ ] **H1** Rotate the ElevenLabs key (pasted in chat 7 Dec); `.env` only
-- [ ] **H2** Commit REHEARSAL.md edits (Network row, Anker check) and this file
-- [ ] **H3** Flaky `test_gestures.py::test_failures_do_not_raise` in the full run
-- [ ] **H4** Keep the operator's one-line `!` commands in REHEARSAL.md current (robot/TV/sudo are hands-on only)
+**Network and the robot's computer**
+- [ ] **R1 show** Make sure the robot always gets onto the network, even in a room full of phones (full plan in section N).
+- [ ] **R2** Let the laptop find the robot by itself instead of someone typing its address before every show.
+- [ ] **R3 show** The robot's clock runs wrong whenever it has no internet; have the laptop set the robot's time at every start.
+- [ ] **R4 show** The robot's Wi-Fi was doing too many jobs at once (voice down, microphone up, TV video out, Bluetooth). Move the TV video and the speaker off the robot's radio.
+- [ ] **R5** The robot runs 2017-era software. Some checks need special commands and a Bluetooth microphone is impossible. Do not upgrade it without a backup copy of its memory card first.
 
-## N. Network plan for the next event (so the 7 Dec outage cannot repeat)
+**Sound**
+- [ ] **A1** At start, check the Anker speaker is actually connected; if not, warn and use the robot's own speaker.
+- [ ] **A2 show** In a noisy room the robot hears everyone. Use the Anker plugged in by USB as the microphone (it cancels echo and noise) and have the presenter speak within half a metre.
+- [ ] **A3** Try the Anker over USB as both microphone and speaker on the real robot in a real room. Check: the robot sees it, how quickly the first word comes out, no echo of Q's own voice, the call word works from 2 m and 5 m with people talking, the mute button really mutes, and silence does not confuse the recogniser. Compare with the robot's own microphone.
 
-On 7 Dec the room filled with guests' phones; the office router stopped answering the robot's DHCP requests (no lease → no IP, no
-internet, no TV) and the robot's 2.4 GHz link ran at 170–260 ms. Both are prevented by taking the robot off the shared network.
+**TV**
+- [ ] **T1 show** Confirm the robot is paired with the TV in the Dr's meeting room. Today we only know it is paired with the other meeting-room TV.
+- [ ] **T2** Wake the TV when the show starts, not at the first picture, so the first slide is on time (the TV takes 15–25 s to wake).
+- [ ] **T3** The office has two identical TVs. Always name the TV in the start command; never let the system pick one.
 
-- [ ] **N1** Own show network: a travel router or AP in the room on channel 1 or 11, its own SSID with a password, no guests; robot, laptop and TV on it, laptop wired to the router. Bought/borrowed and configured a week before.
-- [ ] **N2** Fallback if the show must use the office Wi-Fi: IT reservation for the robot's MAC `b8:27:eb:20:d3:af` → 192.168.89.49, and IT told the date so the guest pool is enlarged (or guests go to a separate SSID).
-- [ ] **N3** Static fallback on the Pi so a silent DHCP server no longer takes the robot down: `/etc/dhcpcd.conf` `profile static_wlan0` (192.168.89.49/23, router 192.168.88.1, DNS 192.168.88.1) + `fallback static_wlan0` on wlan0. Same for the show router's subnet.
-- [ ] **N4** Robot clock set from the laptop at pipeline start (`sudo date -s @<epoch>` over ssh) so it needs no internet; time zone to Africa/Cairo.
-- [ ] **N5** Less traffic on the robot's radio: USB PowerConf as mic and speaker (Bluetooth off), `--tv-via laptop` so the laptop serves the TV clips, `tv_media/` copied the day before (no 120 MB at start).
-- [ ] **N6** Pre-show check at T-60 and T-10, written in REHEARSAL.md: `hostname -I` on the Pi, ping < 50 ms from the laptop, REST answers, Anker connected, TV wakes, `--log` on; go/no-go before guests enter.
-- [ ] **N7** Robot within 3 m of the AP, line of sight, off the charger; nobody's phone hotspot on the same channel.
+**Dialogue**
+- [ ] **D1** Re-run the automatic "say every question in different ways" test after the 7 Dec fixes to confirm nothing got worse.
+- [ ] **D2** Tell the presenter: for the Alexandria presentation cues say "يا كيو" in full. The recogniser often drops a bare "كيو".
+- [ ] **D3** Keep two phrases out of the presenter's own speech, "قبل توزيع الجوائز" and "بنحتفل بإنجازات فريق كيوب", because Q answers them even without being called.
+- [ ] **D6** On 7 Dec Q started answering question 15 twice without being asked and was cut off both times. Find which phrase set it off and tighten it.
+- [ ] **D4** Check the gestures against the voice on the real robot: do they land on the right word, do the bow, hug, victory and scared moves work from standing, does the clap overheat the shoulders after 50 repeats.
+- [x] **D5** Write up what happened on 7 Dec (section C).
+- [ ] **H5** Always start the show with the log file switched on. On 7 Dec nothing was saved and we had to reconstruct the day from the voice provider's records.
 
-## B. Hardware test plan — still to run (yanshee_sim)
+**Awards ceremony**
+- [ ] **W1** Get the director's final word on three Arabic names (ميريل، عبدول، آلاء), the order of the award tiers and the two "announced on stage" awards, then rebuild the clips.
+- [ ] **W2** Time the pause after each name with the real clip and real applause.
+- [ ] **W3** Produce the ceremony-order Excel automatically from the awards data instead of by hand, so they never disagree.
 
-Measured so far: 31 of 74 rows (A1–A7, B1–B6, B8, C1–C5, D2, D3, D7, E1, E5–E8, G2, G5, H1, H3, H8); 5 partial (D1, H5, H6, H9, H11).
+**Housekeeping**
+- [ ] **H1** Change the ElevenLabs voice key: it was pasted in a chat on 7 Dec.
+- [ ] **H2** Commit the checklist edits.
+- [ ] **H3** One automatic test fails only when the whole test suite runs together; find out why.
+- [ ] **H4** Keep the short copy-paste commands for the operator up to date in REHEARSAL.md; the assistant cannot touch the robot or the TV itself.
 
-- [ ] **Retests** The 9 Nov speed-2 fall: 3 walks full battery + 3 at 60 %, catcher ready · E7 balance standing, finger pushes · E8 face-down get-up until one ends wide · D3 backward-left · D2 speeds 3–4 · A2/I2 on the travel router, laptop wired
-- [ ] **D Locomotion** D1 stops at speeds 3/5 + settle gate · D4 turning built-ins (°/s) · D5 heading drift · D6 venue floor · D8 walking at 40 % / 32 %
-- [ ] **B Servos** B7 heat after 20 min of dances · B5 low-side limits and LeftHipFB 171
-- [ ] **E Safety** E2 fall event < 1 s · E3 STOP drill (Esc, head button) · E4 dead-man when the tablet drops
-- [ ] **F Layers** F1–F7 arms/head while walking (what wins: gait, command, bus)
-- [ ] **G Motions** G1 list + durations · G3 sim-made motion through the gate at half speed · G4 dances with music · G6 routine ×3 clean
-- [ ] **H Peripherals** H2 face enrolment ≥ 80 % · H4 built-in mic/Chinese ASR · H5 100 % loud enough for the hall · H6 LED timing vs sim · H7 buttons · H9 gamepad pairing · H10 HDMI desktop · H11 10-min idle
-- [ ] **I Endurance** I1 45-min slot, battery curve · I2 Wi-Fi at the stand · I3 failure drills · I4 two-person dress rehearsal, go/no-go list
-- [ ] **Decisions** One get-up owner (firmware fall manager vs GUI, C4) · charger voltage curve (A5) · pairing LEDs/name pattern (A1) · motion-list fixture refresh (A7)
-- [ ] **Q Home sheet** Q1–Q8 exercised by the 7 Dec show but never ticked; tick or drop
-- **Parked (12, by choice)** balance on the robot · SwayStep · mat get-up · wide stance after Base_GetupF · direct `/operation_cmd` path · sim turning ½ · damping refit · continuous session replay · fall-management on/off · encoder reads during motions · 5 GHz USB Wi-Fi · speeds 3–4 un-ramped
+## N. Network plan for the next event
 
-## C. Debrief of 7 Dec (from the ElevenLabs history, `debrief/2026-12-07_elevenlabs_history.json`)
+What happened on 7 Dec: the room filled with guests' phones. The office network stopped giving the robot an address, so the robot
+had no connection, no internet and no way to reach the TV. Even after we fixed the address by hand, the robot's Wi-Fi stayed five
+times slower than the laptop's in the same room. The cure is to stop sharing the guests' network.
 
-No `--log` was given, so the terminal was the only transcript and it is gone. Every sentence Q spoke went through ElevenLabs
-(no automatic fallback voice exists), so the account history is complete for what Q said; what was *heard* is lost.
+- [ ] **N1** Bring our own small Wi-Fi router for the show. Only the robot, the laptop and the TV go on it; the laptop by cable. Set it up and test it a week before.
+- [ ] **N2** If the show must use the office Wi-Fi: ask IT to reserve a fixed address for the robot and tell IT the date so guests do not use up the addresses.
+- [ ] **N3** Give the robot a fallback address of its own, so a silent network never leaves it with nothing again.
+- [ ] **N4** Have the laptop set the robot's clock at every start, so the robot never needs the internet for the time.
+- [ ] **N5** Take load off the robot's radio: speaker and microphone by USB cable instead of Bluetooth, TV video sent from the laptop, and all media copied to the robot the day before.
+- [ ] **N6** A written pre-show check one hour and ten minutes before: robot answers, speaker connected, TV wakes, log on. Go or no-go before the guests come in.
+- [ ] **N7** Keep the robot within 3 m of the router, in line of sight, unplugged from the charger, and ask nobody to run a phone hotspot nearby.
 
-**Night rehearsal, 01:13–01:31:** Q01–Q17 spoken in order; one misroute (01:20, a Q10 question hit the prices guard, fixed the same
-night); awards run-through 01:25–01:31 with the start cue, certificates, a jump to the trophies, the two stage awards and the end.
+## B. Hardware tests still to run on the robot
 
-**Show, 17:24–17:55 (31 min):**
+31 of the 74 planned checks have been measured; 5 are half done. Each line below is one group of checks from the *Yanshee Hardware Test Plan* page.
 
-| Time | What Q said | Landed? |
+- [ ] **Retests** Repeat the walk that made the robot fall on 9 Nov, with a full and a 60 % battery and someone ready to catch · the balance feature standing still · a face-down get-up repeated until a leg ends wide · the backward-left step · walking speeds 3 and 4 · network latency on our own router.
+- [ ] **Walking** How it stops at higher speeds · how fast it turns · how much it drifts off a straight line · the venue's floor · walking on a low battery.
+- [ ] **Motors** Do the motors overheat after 20 minutes of dancing · the untested end of two joint ranges.
+- [ ] **Safety** Does it notice a fall within a second · the stop drill (keyboard and the red head button) · does it stop by itself when the tablet disconnects.
+- [ ] **Arms while walking** Seven checks on whether arms and head can move during a walk and what wins when two commands clash.
+- [ ] **Motions** List and time the built-in moves · play a move made in the simulator at half speed · dances with music · the full routine three times clean.
+- [ ] **Senses and extras** Face recognition on three people · the built-in microphone · is full volume loud enough for a hall · LED timing · the buttons · the game controller · plugging in a monitor · what it does after 10 idle minutes.
+- [ ] **Endurance** A 45-minute slot with battery readings · Wi-Fi at the stand · failure drills · a full two-person dress rehearsal with a go/no-go list.
+- [ ] **Decisions** Who stands the robot up after a fall, the robot itself or our software · the charging curve · the pairing light colours · refresh the list of built-in moves.
+- [ ] **Home sheet** The eight laptop-and-TV checks were all exercised by the 7 Dec show but never ticked on the page.
+- **Parked on purpose (12)** balance while walking · our own walking gait · getting up from a mat · the wide stance after a get-up · a faster command path · simulator turning · simulator tuning · replaying a whole session · fall manager on/off · reading joints during a move · a 5 GHz Wi-Fi adapter · walking speeds 3–4 without the ramp.
+
+## C. What happened on 7 Dec
+
+No log was switched on, so the only record is the voice provider's history: every sentence Q spoke, with the time. What Q
+*heard* was not saved.
+
+**The night before (01:13–01:31):** all 17 answers spoken in order, one wrong answer to question 10 (fixed the same night), and a
+run-through of the awards ceremony from the start cue to the end.
+
+**The show (17:24–17:55, 31 minutes):**
+
+| Time | What Q said | Result |
 |---|---|---|
-| 17:24, 17:30, 17:43, 17:49 | Fallback "معنديش المعلومة دي" ×4 | ✗ call word heard, question not matched |
-| 17:26 | "Opet visuals" row (OPET studio services) | ? off-script row, asked or misrouted |
-| 17:48 | Q01 Who is Q, all 5 pieces | ✓ |
-| 17:49 | Q05 salary | ✓ |
-| 17:50 | Q06 take Dr Ashraf's place | ✓ |
-| 17:51:01 | Q15 opinion of Dr Ashraf, cut after 2 of 3 pieces | ✗ fired unasked, cut |
-| 17:51:11 | Q07 graduation, all 6 pieces | ✓ |
-| 17:52:59 | Q15 again, cut after the first piece | ✗ fired unasked, cut |
-| 17:55 | Q09 how old, all 3 pieces | ✓ last words of the show |
-| — | Q02, Q03, Q04, Q08, Q10–Q14, Q16, Q17 | never spoken |
-| — | Awards ceremony through Q | never started |
+| 17:24, 17:30, 17:43, 17:49 | "I don't have that information" four times | ✗ Q was called but did not recognise the question |
+| 17:26 | An answer about the OPET studio's services | ? not one of the 17 questions |
+| 17:48 | Q1 Who is Q | ✓ complete |
+| 17:49 | Q5 the salary | ✓ complete |
+| 17:50 | Q6 taking Dr Ashraf's place | ✓ complete |
+| 17:51 | Q15 opinion of Dr Ashraf, started without being asked | ✗ cut off |
+| 17:51 | Q7 graduation | ✓ complete |
+| 17:53 | Q15 again, without being asked | ✗ cut off |
+| 17:55 | Q9 how old is Q | ✓ complete, the last thing Q said |
+| — | Q2, Q3, Q4, Q8, Q10–Q14, Q16, Q17 | never spoken |
+| — | The awards ceremony through Q | never started |
 
-Score: 5 of 17 answers delivered in full (Q01, Q05, Q06, Q07, Q09), 4 fallbacks, 1 off-script answer, Q15 twice unasked.
-Whether the remaining 11 questions were dropped from the programme or lost to Q is not in this record: to be filled in by the operator.
+In short: 5 of the 17 answers were delivered, 4 times Q did not understand, once it answered something off-script, and question 15
+fired twice on its own. Whether the other 11 questions were cut from the programme or lost because of Q is not in this record;
+the operator should add that from memory.
