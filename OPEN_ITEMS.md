@@ -12,6 +12,7 @@ Details: REHEARSAL.md (show), the *Yanshee Hardware Test Plan* page (hardware ro
 - [ ] **R5** Old Pi stack (Raspbian 9, bluez 5.43): piped `bluetoothctl` only, no Bluetooth mic; no upgrade without a spare SD image
 - [ ] **A1** Anker connected? self-test at start, fall back to the robot's speakers with a warning
 - [ ] **A2 show** Loud room: USB PowerConf as mic (`--robot-mic plughw:PowerConf`), MC within 0.5 m, higher threshold
+- [ ] **A3** USB PowerConf test on the robot, in a room (never done in front of the pipeline): Anker on the Pi's USB, Bluetooth off, `--robot-mic plughw:PowerConf --robot-out plughw:PowerConf`; check card PowerConf in `arecord -l`, first-word lag, no echo of Q's own voice, call word from 2 m and 5 m in room noise, the MUTE button (red LED kills the mic silently), zeros when nobody speaks do not stall the recogniser; compare with the robot's own mic; result → REHEARSAL.md and the show command
 - [ ] **T1 show** Confirm the robot's pairing with the Dr's meeting room TV (192.168.89.149); file tokens by TV MAC
 - [ ] **T2** Pre-wake the TV at start (`--tv-prewake`) so the first slide is on time
 - [ ] **T3** Office has two identical TVs: label always explicit, never `--tv auto`
