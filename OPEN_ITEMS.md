@@ -5,10 +5,10 @@ Details: REHEARSAL.md (show), the *Yanshee Hardware Test Plan* page (hardware ro
 
 ## A. Show pipeline (llm_model)
 
-- [ ] **R1 show** DHCP reservation for the robot (MAC b8:27:eb:20:d3:af → 192.168.89.49); static fallback in `/etc/dhcpcd.conf` meanwhile
+- [ ] **R1 show** Network plan for the next event (section N below): own router, DHCP reservation, static fallback, pre-show checks
 - [ ] **R2** `--robot auto`: find the robot by mDNS/MAC (IPv4, then IPv6) instead of a typed IP
 - [ ] **R3 show** Robot clock: NTP from the office, or set from the laptop at start
-- [ ] **R4 show** Wi-Fi link from the robot 5× slower than the laptop's (170 ms): AP in the room or voice over USB
+- [ ] **R4 show** Robot Wi-Fi load: USB PowerConf instead of Bluetooth, TV served from the laptop, media copied the day before (part of N)
 - [ ] **R5** Old Pi stack (Raspbian 9, bluez 5.43): piped `bluetoothctl` only, no Bluetooth mic; no upgrade without a spare SD image
 - [ ] **A1** Anker connected? self-test at start, fall back to the robot's speakers with a warning
 - [ ] **A2 show** Loud room: USB PowerConf as mic (`--robot-mic plughw:PowerConf`), MC within 0.5 m, higher threshold
@@ -29,6 +29,19 @@ Details: REHEARSAL.md (show), the *Yanshee Hardware Test Plan* page (hardware ro
 - [ ] **H2** Commit REHEARSAL.md edits (Network row, Anker check) and this file
 - [ ] **H3** Flaky `test_gestures.py::test_failures_do_not_raise` in the full run
 - [ ] **H4** Keep the operator's one-line `!` commands in REHEARSAL.md current (robot/TV/sudo are hands-on only)
+
+## N. Network plan for the next event (so the 7 Dec outage cannot repeat)
+
+On 7 Dec the room filled with guests' phones; the office router stopped answering the robot's DHCP requests (no lease → no IP, no
+internet, no TV) and the robot's 2.4 GHz link ran at 170–260 ms. Both are prevented by taking the robot off the shared network.
+
+- [ ] **N1** Own show network: a travel router or AP in the room on channel 1 or 11, its own SSID with a password, no guests; robot, laptop and TV on it, laptop wired to the router. Bought/borrowed and configured a week before.
+- [ ] **N2** Fallback if the show must use the office Wi-Fi: IT reservation for the robot's MAC `b8:27:eb:20:d3:af` → 192.168.89.49, and IT told the date so the guest pool is enlarged (or guests go to a separate SSID).
+- [ ] **N3** Static fallback on the Pi so a silent DHCP server no longer takes the robot down: `/etc/dhcpcd.conf` `profile static_wlan0` (192.168.89.49/23, router 192.168.88.1, DNS 192.168.88.1) + `fallback static_wlan0` on wlan0. Same for the show router's subnet.
+- [ ] **N4** Robot clock set from the laptop at pipeline start (`sudo date -s @<epoch>` over ssh) so it needs no internet; time zone to Africa/Cairo.
+- [ ] **N5** Less traffic on the robot's radio: USB PowerConf as mic and speaker (Bluetooth off), `--tv-via laptop` so the laptop serves the TV clips, `tv_media/` copied the day before (no 120 MB at start).
+- [ ] **N6** Pre-show check at T-60 and T-10, written in REHEARSAL.md: `hostname -I` on the Pi, ping < 50 ms from the laptop, REST answers, Anker connected, TV wakes, `--log` on; go/no-go before guests enter.
+- [ ] **N7** Robot within 3 m of the AP, line of sight, off the charger; nobody's phone hotspot on the same channel.
 
 ## B. Hardware test plan — still to run (yanshee_sim)
 
