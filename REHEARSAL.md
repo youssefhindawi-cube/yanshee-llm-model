@@ -43,7 +43,7 @@ python3 asr/robot_audio.py 192.168.89.49 --volume 70
 python3 asr/robot_audio.py 192.168.89.49 --out anker --play asr/tts_samples/voicetut_Hassan.wav   # the Anker speaker (paired 6 Dec)
 python3 q_tv.py --scan                                   # the TVs on the network
 # the show (7 Dec): Haytham, robot mic, voice through the Anker, TV on the robot, TV on for an hour of idle
-python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak elevenlabs:Haytham --robot 192.168.89.49 --wake strict --panic-key esc --robot-out anker --tv "meeting room" --tv-off-after 3600
+python3 asr/live_arabic_web.py --model cohere --brain Q_Brain_Brief_Yanshee_ar.md --speak elevenlabs:Haytham --robot 192.168.89.49 --wake strict --panic-key esc --robot-out anker --tv "meeting room" --tv-off-after 3600 --log debrief/$(date +%F).log
 # without the Anker: drop --robot-out anker; offline voice: --speak voicetut:Hassan
 ssh pi@192.168.89.49 "python3 q_tv.py --wake --tv 192.168.89.46"     # wake the TV from the robot a few minutes before the first slide
 # awards only, armed at recipient N

@@ -18,8 +18,10 @@ Details: REHEARSAL.md (show), the *Yanshee Hardware Test Plan* page (hardware ro
 - [ ] **D1** Rerun the spoken bench after the 7 Dec matcher changes (`tools/spoken_eval.py`, ≥ 95.6 %)
 - [ ] **D2** MC brief: Alexandria cues need "يا كيو" (bare "كيو" dropped 36/55)
 - [ ] **D3** Keep the MC script off "قبل توزيع الجوائز" / "بنحتفل بإنجازات فريق كيوب" (self-answering)
+- [ ] **D6** Q15 fired twice unasked on 7 Dec (17:51, 17:53) and was cut both times: find the phrase, narrow its keywords, rerun the bench
+- [ ] **H5** Always run the show with `--log debrief/<date>.log` (7 Dec left no transcript; the ElevenLabs history was the only record)
 - [ ] **D4** Gestures vs voice on the real robot: marker timing, bow/Hug/Victory/scared, first real clap, 50-clap heat
-- [ ] **D5** Debrief of 7 Dec from the terminal log (which answers landed)
+- [x] **D5** Debrief of 7 Dec (section C below, from the ElevenLabs history; no terminal log was written)
 - [ ] **W1** Director: Arabic names (ميريل، عبدول، آلاء), tier order, two stage awards; then `build_awards_media.py --data-only`
 - [ ] **W2** Re-time `REVEAL_PAUSES` with the real clip and applause
 - [ ] **W3** Generate the ceremony-order Excel from `awards.json` (`--xlsx`) instead of by hand
@@ -43,3 +45,30 @@ Measured so far: 31 of 74 rows (A1–A7, B1–B6, B8, C1–C5, D2, D3, D7, E1, E
 - [ ] **Decisions** One get-up owner (firmware fall manager vs GUI, C4) · charger voltage curve (A5) · pairing LEDs/name pattern (A1) · motion-list fixture refresh (A7)
 - [ ] **Q Home sheet** Q1–Q8 exercised by the 7 Dec show but never ticked; tick or drop
 - **Parked (12, by choice)** balance on the robot · SwayStep · mat get-up · wide stance after Base_GetupF · direct `/operation_cmd` path · sim turning ½ · damping refit · continuous session replay · fall-management on/off · encoder reads during motions · 5 GHz USB Wi-Fi · speeds 3–4 un-ramped
+
+## C. Debrief of 7 Dec (from the ElevenLabs history, `debrief/2026-12-07_elevenlabs_history.json`)
+
+No `--log` was given, so the terminal was the only transcript and it is gone. Every sentence Q spoke went through ElevenLabs
+(no automatic fallback voice exists), so the account history is complete for what Q said; what was *heard* is lost.
+
+**Night rehearsal, 01:13–01:31:** Q01–Q17 spoken in order; one misroute (01:20, a Q10 question hit the prices guard, fixed the same
+night); awards run-through 01:25–01:31 with the start cue, certificates, a jump to the trophies, the two stage awards and the end.
+
+**Show, 17:24–17:55 (31 min):**
+
+| Time | What Q said | Landed? |
+|---|---|---|
+| 17:24, 17:30, 17:43, 17:49 | Fallback "معنديش المعلومة دي" ×4 | ✗ call word heard, question not matched |
+| 17:26 | "Opet visuals" row (OPET studio services) | ? off-script row, asked or misrouted |
+| 17:48 | Q01 Who is Q, all 5 pieces | ✓ |
+| 17:49 | Q05 salary | ✓ |
+| 17:50 | Q06 take Dr Ashraf's place | ✓ |
+| 17:51:01 | Q15 opinion of Dr Ashraf, cut after 2 of 3 pieces | ✗ fired unasked, cut |
+| 17:51:11 | Q07 graduation, all 6 pieces | ✓ |
+| 17:52:59 | Q15 again, cut after the first piece | ✗ fired unasked, cut |
+| 17:55 | Q09 how old, all 3 pieces | ✓ last words of the show |
+| — | Q02, Q03, Q04, Q08, Q10–Q14, Q16, Q17 | never spoken |
+| — | Awards ceremony through Q | never started |
+
+Score: 5 of 17 answers delivered in full (Q01, Q05, Q06, Q07, Q09), 4 fallbacks, 1 off-script answer, Q15 twice unasked.
+Whether the remaining 11 questions were dropped from the programme or lost to Q is not in this record: to be filled in by the operator.
